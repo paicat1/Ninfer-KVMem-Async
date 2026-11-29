@@ -79,6 +79,12 @@ param(
     [string]$Extra = '',
 [int]$SharedPrefixes = -1,   # -1=不改（保持 :458 写死的 0）；>=0 追加到 argv 末尾覆盖（实验用）
 
+    # 2026-11-29 用户令：起服门。与契约(evidence\starts\start_contract.json)不同必须写理由，
+    #   否则 start_guard 拒绝起服；-GuardOnly 只对照不起服（自检用）。
+    [string]$DiffReason = '',
+    [switch]$GuardOnly,
+    [switch]$Dump,               # 与 -GuardOnly 合用：打印本次完整 env/argv，便于两路一致性对账
+
 
 
     [string]$Model = 'Qwen3.8-27B-Coder390-EfficientThink-Q2LynnStyle-MTP.mtp-iq4nl.vision.ninfer'
@@ -375,15 +381,30 @@ $env:NINFER_KV_SINK = '5120'
 
 $env:NINFER_KV_RETRIEVE = '8192'
 
+$env:NINFER_KV_RETRIEVE_SHARE = '60'
+
 $env:NINFER_KV_RING = '1'
 
 $env:NINFER_HOST_PAGEABLE = '1'
 
 $env:NINFER_KV_REUSE_HOSTBACKED = '1'
 
+# 2026-11-29 补（与启动器 KV_ENV 对齐）：懒打分三件套，缺一即退回旧版慢路径。
+#   启动器 KV_ENV 有 NINFER_TERNARY_KVMEM_SCORE_BUDGET / NINFER_C7_LAZY_SCORE，
+#   并按池动态下发 NINFER_C7_LAZY_POOL_BLOCKS（ninfer_launcher.py:1687）；本脚本此前一个都没设，
+#   实测后果：122,880 池、151K 上下文时预填只有 76-154 tok/s（引擎对缺配 fail-closed，
+#   kvmem_score.h:231），而启动器起服的同参数能到 1.5K-2.3K tok/s。
+$env:NINFER_TERNARY_KVMEM_SCORE_BUDGET = '131072'
+$env:NINFER_C7_LAZY_SCORE = '1'
+$env:NINFER_C7_LAZY_POOL_BLOCKS = [string]([math]::Floor($Pool / 64))
+
 $env:NINFER_ASYNC_DEMOTE_DEPTH = [string]$Depth
 
-$env:NINFER_DEMOTE_PROFILE = '1'
+# 2026-11-29（与契约/启动器对齐）：这三项此前 engine_ctl 完全没设，靠引擎默认值，
+#   结果起服环境的"实际值"要看引擎源码才知道，无法逐项对照。显式写死，改就看得见。
+$env:NINFER_ASYNC_DEMOTE = '1'
+$env:NINFER_TERNARY_KVMEM_SCORE = '1'
+$env:NINFER_DEMOTE_PROFILE = ''
 
 if ($StepProfile -ge 1) { $env:NINFER_STEP_PROFILE = [string]$StepProfile; $env:NINFER_STEP_PROFILE_WINDOW = '64'; Write-Output 'knob: step profile ON (NINFER_STEP_PROFILE=1, window 64)' }
 
@@ -392,7 +413,7 @@ if ($Score -eq 0) { $env:NINFER_TERNARY_KVMEM_SCORE = '0'; Write-Output 'knob: c
 $env:PATH = (Join-Path $root 'engine') + ';' + (Join-Path $root 'engine\self-built-20261008') + ';' + $env:PATH
 foreach ($kv in $Env) { if ($kv -match '^([^=]+)=(.*)$') { Set-Item -Path ('Env:' + $matches[1]) -Value $matches[2] } }
 # 2026-11-14：打印实际生效的 KV 窗口。此前 -Env 覆盖未生效却无任何输出，只能靠日志里的 budget_blocks 反推。
-Write-Output ("env check: NINFER_KV_WINDOW=" + $env:NINFER_KV_WINDOW + "  (from -Env: " + $Env.Count + " pair(s))")
+Write-Output ("env check: NINFER_KV_WINDOW=" + $env:NINFER_KV_WINDOW + "  C7_LAZY=" + $env:NINFER_C7_LAZY_SCORE + "  C7_BLOCKS=" + $env:NINFER_C7_LAZY_POOL_BLOCKS + "  (from -Env: " + $Env.Count + " pair(s))")
 # 应用 -Env（2026-10-17：trace 开关等；单变量纪律用）
 
 
@@ -500,8 +521,34 @@ if ($Spec -eq 'none') {
 
 }
 
-Write-Output ('start: exe=' + $Exe)
+# ===== 起服门（2026-11-29 用户令）：任何起服必须与契约逐项对照，差异必须有理由 =====
+$envSnapshot = @{
+    'NINFER_KV_WINDOW'                 = [string]$env:NINFER_KV_WINDOW
+    'NINFER_KV_SINK'                   = [string]$env:NINFER_KV_SINK
+    'NINFER_KV_RETRIEVE'               = [string]$env:NINFER_KV_RETRIEVE
+    'NINFER_KV_RETRIEVE_SHARE'         = [string]$env:NINFER_KV_RETRIEVE_SHARE
+    'NINFER_TERNARY_KVMEM_SCORE_BUDGET' = [string]$env:NINFER_TERNARY_KVMEM_SCORE_BUDGET
+    'NINFER_TERNARY_KVMEM_SCORE'       = [string]$env:NINFER_TERNARY_KVMEM_SCORE
+    'NINFER_KV_RING'                   = [string]$env:NINFER_KV_RING
+    'NINFER_HOST_PAGEABLE'             = [string]$env:NINFER_HOST_PAGEABLE
+    'NINFER_KV_REUSE_HOSTBACKED'       = [string]$env:NINFER_KV_REUSE_HOSTBACKED
+    'NINFER_C7_LAZY_SCORE'             = [string]$env:NINFER_C7_LAZY_SCORE
+    'NINFER_C7_LAZY_POOL_BLOCKS'       = [string]$env:NINFER_C7_LAZY_POOL_BLOCKS
+    'NINFER_ASYNC_DEMOTE'              = [string]$env:NINFER_ASYNC_DEMOTE
+    'NINFER_ASYNC_DEMOTE_DEPTH'        = [string]$env:NINFER_ASYNC_DEMOTE_DEPTH
+    'NINFER_DEMOTE_PROFILE'            = [string]$env:NINFER_DEMOTE_PROFILE
+    'SERVE_TEE_LOG_MODE'               = [string]$env:SERVE_TEE_LOG_MODE
+}
+$envJson = ($envSnapshot | ConvertTo-Json -Compress)
+& (Join-Path $PSScriptRoot 'start_guard.ps1') -Tag $Tag -Exe $Exe -CliArgs $cliArgs -EnvJson $envJson -DiffReason $DiffReason -NoLedger:($GuardOnly.IsPresent) -Dump:($Dump.IsPresent) | Write-Output
+$guardExit = $LASTEXITCODE
+if ($guardExit -ne 0) {
+    Write-Output ('START-BLOCKED: start_guard exit=' + $guardExit + ' -- 未起服。与契约不同必须给 -DiffReason。')
+    exit $guardExit
+}
+if ($GuardOnly) { Write-Output 'GUARD-ONLY: 对照通过，未起服。'; exit 0 }
 
+Write-Output ('start: exe=' + $Exe)
 Write-Output ('start: depth=' + $Depth + ' port=' + $Port + ' log=' + $log)
 
 # 2026-10-17 修（同"裸 python"病，猎人也犯过）：本机 PATH 无 python ⇒ 自解析解释器

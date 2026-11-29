@@ -1386,8 +1386,9 @@ VRAM_TOKENS_PER_PAGE = 64
 #   [未核] 只出现在显示标签里，无实测出处
 #   带 "_dflash2" 后缀的键供 spec=d* 使用（vram_account 按 spec 选键）。
 VRAM_WEIGHTS_GIB = {
-    # [实测] test_win65k_42k.log「loading weights | 12.3 GiB」，双头件跑 dflash2 头
-    "swift": 12.30, "swift_dflash2": 12.30,
+    # [实测] 2026-11-27 serve_20261127_200713.log「loading weights | 11.3 GiB」= Swift MTP；
+    #        test_win65k_42k.log「loading weights | 12.3 GiB」= 同一双头件跑 DFlash2 头。
+    "swift": 11.30, "swift_dflash2": 12.30,
     # [推导] MODEL_BUNDLES["gsq_dflash2"].note 称「DFlash2 头 12.3 GiB，比 MTP 多 1.0」
     #        ⇒ MTP = 12.30 − 1.00 = 11.30。**未独立实测**，gsq MTP 起服后应按日志校正。
     "gsq": 11.30, "gsq_dflash2": 12.30,
@@ -1962,12 +1963,12 @@ class LauncherApp:
         self.port_entry = ttk.Entry(bar, textvariable=self.port_var, width=8, font=("Microsoft YaHei UI", 9))
         self.port_entry.pack(side="left", padx=(4, 14))
         ToolTip(self.port_entry, "引擎服务端口（官方默认 8094）。")
-        tk.Label(bar, text="日志", bg=self.bg, fg="#2b3a6b",
+        tk.Label(bar, text="日志文件", bg=self.bg, fg="#2b3a6b",
                  font=("Microsoft YaHei UI", 10, "bold")).pack(side="left")
         self.logmode_cb = ttk.Combobox(bar, state="readonly", width=6, textvariable=self.logmode_var,
                                        values=["精简", "全部"], font=("Microsoft YaHei UI", 9))
         self.logmode_cb.pack(side="left", padx=(4, 14))
-        ToolTip(self.logmode_cb, "窗口日志显示：精简=只留每段 SELECT 首末条 + 业务行；全部=不过滤（查错用）。日志文件两种模式都全文落盘。")
+        ToolTip(self.logmode_cb, "日志文件详尽度：精简=分级采样（心跳/打分行只进 .gz，明文留错误与生命周期行）；全部=明文全量、不生成 .gz。窗口始终精简显示，避免刷屏。")
         tk.Label(bar, text="引擎", bg=self.bg, fg="#2b3a6b",
                  font=("Microsoft YaHei UI", 10, "bold")).pack(side="left")
         self.engine_cb = ttk.Combobox(bar, state="readonly", width=46, textvariable=self.engine_var,
@@ -2674,7 +2675,13 @@ class LauncherApp:
             logfile = os.path.join(LOG_DIR, "serve_" + time.strftime("%Y%m%d_%H%M%S") + ".log")
             env_profile = self._env_profile_name()   # 2026-10-13 夜修：预设优先（原传命名组合 -> PRESET_ENV 永不命中）
             env = env_for_launch(exe, env_profile, self.selection)
-            env["SERVE_TEE_MODE"] = "full" if self.logmode_var.get() == "全部" else "slim"
+            # 2026-11-28 修（第二版）：下拉"日志"只管**落盘文件**的详尽度。
+            #   窗口恒精简——全量会把 SELECT/心跳刷满，窗口不可读（用户实机反馈"像闪电"）。
+            #   文件：全部=明文全量且不生成 .gz；精简=分级采样（心跳只进 .gz）。
+            #   两个变量分属不同层：SERVE_TEE_MODE=窗口（serve_tee.py:255），
+            #   SERVE_TEE_LOG_MODE=文件（serve_tee.py:260，缺省 slim）。
+            env["SERVE_TEE_MODE"] = "slim"
+            env["SERVE_TEE_LOG_MODE"] = "full" if self.logmode_var.get() == "全部" else "slim"
             proc = subprocess.Popen([PYTHON_EXE, TEE_SCRIPT, logfile, exe] + argv,
                                     env=env, cwd=ROOT,
                                     creationflags=CREATE_NEW_CONSOLE)
@@ -2687,8 +2694,12 @@ class LauncherApp:
             applied_env = len(PRESET_ENV.get(env_profile, {}) or {})
             env_note = ("　[env 配对：%s（%d 项）]" % (env_profile, applied_env)) if applied_env else ""
             _arm = ASYNC_OPTIONS.get(self.selection.get("async", "on"), ASYNC_OPTIONS["on"])[0]
+            _logmode_txt = ("全量：明文逐行全量、无 .gz"
+                            if self.logmode_var.get() == "全部"
+                            else "采样：明文只留关键行，心跳走 .gz（gz 仍是全量）")
             self.status.config(text="✓ 已启动（控制台窗口 + 日志落盘）—— 关窗即停；首次见 calibrating routes 请勿杀\n"
                              "[A/B 臂: " + _arm + "]\n"
+                             "   [日志文件：" + _logmode_txt + "]\n"
                                     "   日志：" + logfile + env_note, fg="#4a6b4a")
         except Exception as e:
             messagebox.showerror("启动失败", str(e))

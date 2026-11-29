@@ -9,7 +9,8 @@
 窗口显示模式（环境变量 SERVE_TEE_MODE，默认 slim）：
   slim = 精简：
     · 整段隐藏：KVMem KEPT 刷屏行 + 引擎硬编码诊断行（[ring] budgets / [ninfer] mask hidden /
-      [ninfer] demote-other short）；
+      [ninfer] demote-other short / [ninfer] trim / [ninfer] probe-drop）；
+      其中 [ring] pressure budget widened 只在窗口隐藏，日志文件保留（超池判据现场行）；
     · 同段只留首末：kvmem_score: SELECT / [ninfer] ring retrieve: / [ninfer] kvmem harvest:；
     · 业务行（INFO/WARN/ERROR、decode/prefill/accept 读数）全显。
   full = 全部：不过滤（查错用）。
@@ -84,21 +85,37 @@ def is_diag_noise(line):
     """引擎的**硬编码 fprintf(stderr) 诊断行**：无开关、按步/按映射打印，实测严重刷屏。
     slim 模式下窗口隐藏；**日志文件仍全文落盘**（查错时切 SERVE_TEE_MODE=full 或直接 grep 日志）。
 
-    三类及出处（2026-10-10 取证）：
+    三类及出处（2026-10-10 取证；2026-11-28 补 trim / probe-drop）：
       ① `[ring] budgets: skeleton=.. evidence=.. recent=.. free=.. (pool ..)`
          context.cpp:2481 —— **每次映射都打**，是刷屏主力；
       ② `[ninfer] mask hidden: which=.. site=.. span=.. resident=.. hidden=..`
          context.cpp:2136 —— 源码注释本意是"隐藏 0 页就静默（no per-step spam）"，
          但实测常态 hidden=1 -> **每步都打**；
       ③ `[ninfer] demote-other short: freed=.. want=.. slots=.. invalid=..`
-         context.cpp:1925 —— 降级不足时打；常态 freed=0 want=1 每轮都出现。
+         context.cpp:1925 —— 降级不足时打；常态 freed=0 want=1 每轮都出现；
+      ④ `[ninfer] trim: main_tokens=.. page_count .. -> ..` —— **每 token 一行**，
+         实测单请求即可刷满窗口（2026-11-28 用户实机反馈）；
+      ⑤ `[ninfer] probe-drop: id=..` —— 每次丢页一行，超池时达 5 万行/19 分钟
+         （实测占明文 91.7%，把它降为 sample 后明文回到 1.1%）。
 
-    注意：这三类在**异常**场景下仍有信息量（如 host KV 不足、掩码异常），
-    所以只在窗口的 slim 模式隐藏，日志文件与 full 模式一律保留。
+    注意：这些行在**异常**场景下仍有信息量（如 host KV 不足、掩码异常），
+    所以只在窗口的 slim 模式隐藏、slim 文件只进 gz；full 模式一律保留。
+    判据要数这些行时，用 full 模式（明文全量）或 zcat 解 gz。
     """
     return (line.startswith("[ring] budgets:")
             or line.startswith("[ninfer] mask hidden:")
-            or line.startswith("[ninfer] demote-other short:"))
+            or line.startswith("[ninfer] demote-other short:")
+            or line.startswith("[ninfer] trim:")
+            or line.startswith("[ninfer] probe-drop:"))
+
+
+def is_window_noise(line):
+    """只在**窗口**隐藏、日志文件仍算正常行（2026-11-28 补）。
+
+    与 is_diag_noise 分开的原因：这些行在窗口是刷屏主力，但判据要数它们的次数
+    （如 pressure budget widened 是"超池"判据的现场行），所以不能一并降级成"只进 gz"。
+    """
+    return is_diag_noise(line) or line.startswith("[ring] pressure budget widened:")
 
 
 def is_harvest_note(line):
@@ -114,6 +131,30 @@ def is_harvest_note(line):
 # gzip 比采样更小且零损失，故弃用采样：明文只留关键行，gzip 收全量。
 CONTEXT_LINES = 50        # ERROR/FATAL 命中时向前保留进明文的上下文行数
 GZ_ROTATE_EVERY = 128     # 每 N 行关闭并重开 gzip 成员（多成员文件），强杀最多丢 N 行
+# 2026-11-28 补（通用防刷屏）：不依赖白名单，按"同一模式出现次数"兜底。
+#   背景：trim / probe-drop 两次都是"新打印源没登记进白名单"→ 窗口刷屏 / 明文被撑爆。
+#   白名单永远追不上新打印源（源码 86 个诊断字面量，还会增长），故加频次上限：
+#   窗口每个模式前 40 行照显、之后每 200 行提示一次；明文每模式 500 行后只进 .gz。
+WINDOW_REPEAT_CAP = 40
+WINDOW_REPEAT_NOTE_EVERY = 200
+PLAIN_REPEAT_CAP = 500
+
+
+def pattern_key(text):
+    """归一化成"模式键"：数字全部折叠成 #，去空白。
+
+    用于频次统计——同一条打印每步变的是数字（tokens/pages/id），模式相同就应合并。
+    """
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", text.strip()))[:120]
+
+
+def is_business_line(text):
+    """引擎结构化日志行（`2026-11-28 18:30:00.000  INFO ...`）——带时间戳。
+
+    这类行是心跳/请求生命周期，频率本身受控（5s 一条），**不受频次上限约束**，
+    否则长会话里 throughput 会先被限流掉，反而看不到引擎还活着。
+    """
+    return len(text) > 10 and text[:4].isdigit() and text[4] == "-"
 
 _LIFECYCLE_MARKS = (
     "engine ready", "capacity |", "memory ledger", "listening on",
@@ -165,6 +206,7 @@ class LogSampler:
         self.plain_lines = 0
         self.total_lines = 0
         self._since_rotate = 0
+        self.plain_counts = {}       # 2026-11-28：每个模式键的明文行数（频次上限用）
         if gz_path:
             self._open_gz()
 
@@ -217,7 +259,21 @@ class LogSampler:
                 self._flush_context()       # 洞①：报错前因一并写进明文
             self._w_plain(raw)
         elif kind == "plain":
-            self._w_plain(raw)
+            # 2026-11-28 通用兜底：同一模式超过 PLAIN_REPEAT_CAP 行后不再进明文（gzip 仍有全量）。
+            #   防的是"新高频打印源没登记进白名单"把明文撑爆（实测 probe-drop 曾占 91.7%）。
+            #   带时间戳的业务行不限流（心跳/请求生命周期，频率本身受控）。
+            if is_business_line(text):
+                self._w_plain(raw)
+                return
+            key = pattern_key(text)
+            n = self.plain_counts.get(key, 0) + 1
+            self.plain_counts[key] = n
+            if n <= PLAIN_REPEAT_CAP:
+                self._w_plain(raw)
+            elif n == PLAIN_REPEAT_CAP + 1:
+                note = ("[tee] 模式已达 %d 行上限，后续同模式只进 .gz：%s\n"
+                        % (PLAIN_REPEAT_CAP, key[:100]))
+                self._w_plain(note.encode("utf-8", "replace"))
         else:
             self.context.append(raw)        # 心跳只在内存候命当错误前因，gzip 里已有全量
 
@@ -276,10 +332,15 @@ def main(argv):
     # 2026-11-14：把注入的 KV 相关环境变量一并写进日志头。
     #   原先只写 CMD（argv），而 NINFER_KV_WINDOW / NINFER_KV_RETRIEVE / SCORE_BUDGET
     #   三者都是 env、不进 argv，于是日志里永远看不到实际生效值，只能靠 restored= 反推。
+    # 2026-11-29：只列 10 个键时，两条起服路径的差异无法从头部验证（C7/TERNARY/REUSE 都看不见）。
+    #   改为列出全部起服相关键；新增键必须同步加进来，否则"两路一致"无法举证。
     _env_keys = ("NINFER_KV_WINDOW", "NINFER_KV_RETRIEVE", "NINFER_KV_RETRIEVE_SHARE",
-                 "NINFER_TERNARY_KVMEM_SCORE_BUDGET",
+                 "NINFER_TERNARY_KVMEM_SCORE_BUDGET", "NINFER_TERNARY_KVMEM_SCORE",
                  "NINFER_KV_SINK", "NINFER_KV_RING", "NINFER_HOST_PAGEABLE",
-                 "NINFER_ASYNC_DEMOTE", "NINFER_ASYNC_DEMOTE_DEPTH", "NINFER_DEMOTE_PROFILE")
+                 "NINFER_KV_REUSE_HOSTBACKED", "NINFER_C7_LAZY_SCORE",
+                 "NINFER_C7_LAZY_POOL_BLOCKS",
+                 "NINFER_ASYNC_DEMOTE", "NINFER_ASYNC_DEMOTE_DEPTH", "NINFER_DEMOTE_PROFILE",
+                 "SERVE_TEE_LOG_MODE")
     _env_txt = "\n".join("ENV: {}={}".format(_k, os.environ.get(_k, "(unset)")) for _k in _env_keys)
     header = ("\n===== serve_tee start {} =====\nCMD: {}\n{}\n".format(
         time.strftime("%Y-%m-%d %H:%M:%S"), " ".join(cmd), _env_txt)).encode("utf-8", "replace")
@@ -306,6 +367,7 @@ def main(argv):
             pass
 
     sel_buf = []
+    win_counts = {}      # 2026-11-28：窗口按模式计数的通用限流表
 
     def flush_sel():
         """把本段连续 SELECT 的**首条+末条**打到窗口，中间重复的丢弃（精简模式）。"""
@@ -325,13 +387,24 @@ def main(argv):
         if mode == "full":
             emit(text)                       # 全部：不过滤
         else:                                # 精简
-            if is_kept_noise(text) or is_diag_noise(text):
-                pass                         # KEPT 刷屏行 + 引擎诊断行（budgets / mask hidden / demote-other short）：窗口隐藏
+            if is_kept_noise(text) or is_window_noise(text):
+                pass                         # KEPT 刷屏行 + 引擎诊断行：窗口隐藏
             elif is_select(text) or is_harvest_note(text):
                 sel_buf.append(text)         # SELECT / harvest 告警：同段攒着，段末只留首末
             else:
                 flush_sel()
-                emit(text)
+                # 2026-11-28 通用兜底：非业务行在窗口最多 WINDOW_REPEAT_CAP 行，
+                #   之后每 WINDOW_REPEAT_NOTE_EVERY 行提示一次。新增打印源无需再登记白名单。
+                if is_business_line(text):
+                    emit(text)
+                else:
+                    _k = pattern_key(text)
+                    _n = win_counts.get(_k, 0) + 1
+                    win_counts[_k] = _n
+                    if _n <= WINDOW_REPEAT_CAP:
+                        emit(text)
+                    elif _n % WINDOW_REPEAT_NOTE_EVERY == 0:
+                        emit("    ... [同一模式第 %d 次，窗口限流中]\n" % _n)
         if log_mode == "full":
             try:
                 log.write(raw)      # 全文模式：原文落盘（grep 取证 / 时序分析）

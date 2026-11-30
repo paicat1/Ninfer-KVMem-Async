@@ -281,12 +281,15 @@ public:
                                      PlanningAllowance allowance = {}) {
         if (!std::holds_alternative<std::monostate>(transaction_) ||
             program.has_context_transaction()) {
+            // LOCAL DIAG (2026-11-30, W2): name the branch that blocks admission.
+            std::fprintf(stderr, "[diag] placement: blocked=transaction\n");
             return {.readiness = Readiness::TemporarilyBlocked};
         }
         if (publication_order == 0) {
             throw std::invalid_argument("request publication order is zero");
         }
         if (!program.isolated_request_feasible(base)) {
+            std::fprintf(stderr, "[diag] placement: blocked=infeasible\n");
             return {.readiness = Readiness::PermanentlyInfeasible};
         }
         std::optional<LaneId> destination;
@@ -296,8 +299,11 @@ public:
                 break;
             }
         }
-        if (!destination) { return {.readiness = Readiness::TemporarilyBlocked}; }
-
+        if (!destination) {
+            // LOCAL DIAG (2026-11-30, W2): every lane busy.
+            std::fprintf(stderr, "[diag] placement: blocked=no-lane\n");
+            return {.readiness = Readiness::TemporarilyBlocked};
+        }
         const typename Planner::Clock::time_point planning_started = Planner::Clock::now();
         // NINFER_MAT_DEBUG traces how each catalogued checkpoint was or was not turned into a
         // private candidate, on stderr.

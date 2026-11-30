@@ -963,6 +963,9 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
             plan->text_prefix_fork_required    = true;
             plan->backend_prefix_fork_required = source_kv->backend && backend_frontier != 0;
         } else if (source != nullptr) {
+            // LOCAL DIAG (2026-11-30, W2): cow source A = plan layer (fix③ wrote this value).
+            std::fprintf(stderr, "[diag] cow-src: site=A base=%u addr=%p\n", plan->reuse_base,
+                         static_cast<const void*>(plan.get()));
             plan->text_prefix_fork_required =
                 partial_tail_cow_required(*text_kv_addresses, source_kv->text, plan->reuse_base);
             plan->backend_prefix_fork_required =

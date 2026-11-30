@@ -555,6 +555,9 @@ ProgramImpl::materialization_source_protection(const ResourceCandidateState& adm
         return std::nullopt;
     }
     if (protection.consumed_private_source) {
+        // LOCAL DIAG (2026-11-30, W2): cow source B = admission snapshot (pre-clamp value).
+        std::fprintf(stderr, "[diag] cow-src: site=B base=%u addr=%p\n", admission.reuse_base,
+                     static_cast<const void*>(&admission));
         protection.text_prefix_fork_required =
             partial_tail_cow_required(*text_kv_addresses, kv->text, admission.reuse_base);
     }

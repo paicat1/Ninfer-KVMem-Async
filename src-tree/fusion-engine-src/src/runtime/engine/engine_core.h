@@ -1936,6 +1936,10 @@ private:
             if (active.size == 0) {
                 // No active lane will release anything, so the head cannot wait its way in. Fail
                 // only this request: a throw would stop the worker and refuse every later request.
+                // LOCAL DIAG (2026-11-30, W2): record the state that turned a wait into a 429.
+                std::fprintf(stderr, "[diag] admit: active=%u pending_tx=%d\n",
+                             static_cast<unsigned>(active.size),
+                             instance_.program->has_context_transaction() ? 1 : 0);
                 ++cumulative_stats_.context_cache_exhausted_requests;
                 consecutive_context_cache_exhaustions_.fetch_add(1, std::memory_order_relaxed);
                 (void)remove_pending_error(

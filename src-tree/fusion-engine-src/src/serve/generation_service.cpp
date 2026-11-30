@@ -69,6 +69,10 @@ ApiError request_error_to_api_error(const ninfer::RequestError& exception) {
         error.status = 429;
         error.type   = "rate_limit_error";
         error.code   = "server_overloaded";
+        // LOCAL DIAG (2026-11-30, W2): the request log prints only the code, so the four
+        // Overloaded sources (queue full / materialization terminal / idle no-placement /
+        // capacity recovery) cannot be told apart. Emit the underlying message here.
+        std::fprintf(stderr, "[diag] http429: %s\n", error.message.c_str());
         break;
     case ninfer::RequestErrorKind::QueueTimeout:
         error.param.clear();

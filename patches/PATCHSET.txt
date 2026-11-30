@@ -70,3 +70,14 @@
   - `0001-perf-kvmem-6-1.1-8-chunk.patch` sha256 `f818e95f70c2b160859ae40f2a54647e89a5e79891b77230f086cd5354bda8db`
   - `0002-perf-kvmem-6-1.2-chunk-1.3-SCORE_DUMP-pref-rest.patch` sha256 `abda3e4950fa5fe21b938fcb58f3ab9afbde6ce6685d24601ac1e70b8ab3e020`
   - `0003-build-cuda-lineinfo-NINFER_DEVICE_LINEINFO.patch` sha256 `65c9a4da719cd26c2930c46c252bef12a168c8c870017de4762a6f5bbb544f8b`
+
+## 追加（publish_engine 20261130_222046）
+
+- 本节起 patches/*.patch 计数 = 40，PATCHSET_FINGERPRINT = `2B83D27D671971E96DB8DFD55887E0CBDB0EB9298AB43864AB5713317A11628F`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 5 份：
+  - `0001-fix-kvmem-KV.patch` sha256 `1f627ab8731b579420e53e27436118cdf4a027e94be0187d70b33fea93d45716`
+  - `0002-fix-kvmem-KV.patch` sha256 `0293927f3e45296c0dbc33d9b6fcdbdd598885f880c49f649aea9ce0b6f2d772`
+  - `0003-feat-kvmem-COW.patch` sha256 `2917e55c9a51d9add3593bc7644bb8af1af405981beeea3847ba0b0d75ee9457`
+  - `0004-chore-repo.patch` sha256 `851b83ea0f5a11a2f43b19b28273f9f6c322607fb56f4691da362548ac634ce5`
+  - `0005-fix-kvmem.patch` sha256 `e4b86434233d55e8d01d40c1ad7bfa92376ba480bf786b0424ebd6823b898c89`

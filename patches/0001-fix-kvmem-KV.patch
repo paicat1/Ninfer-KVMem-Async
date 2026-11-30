@@ -1,0 +1,215 @@
+From a37defdeec4524629f46ae15e94d1fc5ab63048a Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Sat, 28 Nov 2026 15:02:40 +0800
+Subject: [PATCH 1/5] =?UTF-8?q?fix(kvmem):=20=E4=BF=AE=E6=AD=A3=20KV=20?=
+ =?UTF-8?q?=E6=BF=80=E6=B4=BB=E9=A2=84=E7=95=99=E8=B4=A6=E7=9B=AE=E4=B8=8E?=
+ =?UTF-8?q?=E5=85=B1=E4=BA=AB=E9=A1=B5=E4=B8=8B=E6=B2=89=E6=9D=A1=E4=BB=B6?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 激活预留保存 prepare 时 growth 快照，expected 统一为 growth + deferred_missing
+- entitlement resize 改为只增不减
+- ring KV 上界改用页 entitlement
+- 共享页 references==1 才允许丢弃设备副本
+---
+ .../models/qwen3_5/program/storage/kv_store.h | 79 ++++++++++++++++---
+ .../qwen3_5/program/transactions/commit.cpp   | 13 ++-
+ .../program/transactions/materialization.cpp  |  4 +
+ 3 files changed, 81 insertions(+), 15 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/kv_store.h b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/kv_store.h
+index cb29cdb..a6603ee 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/kv_store.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/kv_store.h
+@@ -104,6 +104,7 @@ public:
+     KVActivationReservation(KVActivationReservation&& other) noexcept
+         : owner_(std::exchange(other.owner_, nullptr)), address_(other.address_),
+           requested_entitlement_(other.requested_entitlement_),
++          expected_growth_(other.expected_growth_),
+           activation_frontier_(other.activation_frontier_),
+           defer_missing_replicas_(other.defer_missing_replicas_),
+           page_reservation_(std::move(other.page_reservation_)), row_(std::move(other.row_)) {}
+@@ -114,12 +115,13 @@ public:
+ 
+ private:
+     KVActivationReservation(KVAddressSpaceStore& owner, KVAddressSpaceHandle address,
+-                            std::uint32_t requested_entitlement,
++                            std::uint32_t requested_entitlement, std::uint32_t expected_growth,
+                             std::optional<std::uint32_t> activation_frontier,
+                             DeviceKVPageReservation&& page_reservation,
+                             KVExecutionRowLease&& row,
+                             bool defer_missing_replicas) noexcept
+         : owner_(&owner), address_(address), requested_entitlement_(requested_entitlement),
++          expected_growth_(expected_growth),
+           activation_frontier_(activation_frontier),
+           defer_missing_replicas_(defer_missing_replicas),
+           page_reservation_(std::move(page_reservation)), row_(std::move(row)) {}
+@@ -127,6 +129,11 @@ private:
+     KVAddressSpaceStore* owner_ = nullptr;
+     KVAddressSpaceHandle address_;
+     std::uint32_t requested_entitlement_ = 0;
++    // PREPARE-time growth = entitlement - required_pages. Pinned here because re-deriving it at
++    // commit from the live page_count is what made a restore that over-ran the prepare snapshot
++    // look like lost reservation (measured 68/121 page gaps). deferred_missing is still added at
++    // commit, so the defer path keeps its historic figure.
++    std::uint32_t expected_growth_ = 0;
+     std::optional<std::uint32_t> activation_frontier_;
+     // ROUTE 3 (lazy adopt): when set, activation admits mapped pages that have a CURRENT Host
+     // replica but no Device replica yet, and keeps their reservation pages as this lane's on-demand
+@@ -466,6 +473,10 @@ public:
+         return page.device_replica->handle();
+     }
+ 
++    [[nodiscard]] bool has_pending_device_replica(LogicalKVPageHandle handle) const {
++        return valid(handle) && pages_[handle.index_].pending_device_replica.has_value();
++    }
++
+     [[nodiscard]] bool device_resident(LogicalKVPageHandle handle) const {
+         return require(handle).device_replica.has_value();
+     }
+@@ -577,9 +588,14 @@ public:
+     [[nodiscard]] bool can_drop_device_replica(LogicalKVPageHandle handle) const noexcept {
+         if (!valid(handle)) { return false; }
+         const Page& page = pages_[handle.index_];
++        // references == 1: the page belongs to exactly one address. Without this a demote-other
++        // sweep may drop the Device replica of a shared (prefix-cached) page that another live
++        // address still has in its mapping; the next activation then has to restore it, and each
++        // such restore is one page of the activation/restore reservation gap.
+         return page.device_replica && host_replica_current(handle) &&
+                !page.pending_device_replica && page.writer_references == 0 &&
+-               page.active_references == 0 && page.source_pins == 0 && !page.destination_pinned;
++               page.active_references == 0 && page.references == 1 && page.source_pins == 0 &&
++               !page.destination_pinned;
+     }
+ 
+     void retain_active_reference(LogicalKVPageHandle handle) {
+@@ -1026,8 +1042,16 @@ public:
+         }
+         pages_->physical_pool().resize_reservation(reservation,
+                                                    static_cast<std::uint32_t>(required));
++        std::fprintf(stderr,
++                     "[ninfer] prepare: frontier_present=%d frontier=%u frontier_pages=%u page_count=%u "
++                     "committed=%u required_pages=%u missing=%u growth=%u reservation=%u entitlement=%u\n",
++                     activation_frontier ? 1 : 0,
++                     activation_frontier ? *activation_frontier : 0U,
++                     activation_frontier ? pages_for_tokens(*activation_frontier) : 0U,
++                     address.page_count, address.committed_frontier, required_pages, missing_replicas,
++                     growth, static_cast<std::uint32_t>(required), entitlement);
+         KVExecutionRowLease row = tables_->acquire(execution_row);
+-        return KVActivationReservation(*this, handle, entitlement, activation_frontier,
++        return KVActivationReservation(*this, handle, entitlement, growth, activation_frontier,
+                                        std::move(reservation), std::move(row),
+                                        defer_missing_replicas);
+     }
+@@ -1084,13 +1108,33 @@ public:
+                 ++deferred_missing;
+             }
+         }
+-        const std::uint32_t expected =
+-            (activation.requested_entitlement_ > address.page_count
+-                 ? activation.requested_entitlement_ - address.page_count
+-                 : 0U) +
+-            deferred_missing;
+-        if (!activation.page_reservation_.belongs_to(pages_->physical_pool()) ||
+-            activation.page_reservation_.pages() != expected) {
++        // PREPARE-time growth, not commit-time: the reservation was sized from the prepare
++        // snapshot (missing + growth). If the mapping grows before commit, re-deriving growth
++        // from the live page_count under-counts the reservation by exactly that growth.
++        const std::uint32_t expected = activation.expected_growth_ + deferred_missing;
++        std::uint32_t pending_scanned = 0;
++        for (std::uint32_t page = 0; page < address.page_count; ++page) {
++            if (pages_->has_pending_device_replica(membership(address, page))) { ++pending_scanned; }
++        }
++        std::fprintf(stderr,
++                     "[ninfer] probe-commit-entry: page_count=%u pending=%u reservation=%u expected=%u\n",
++                     address.page_count, pending_scanned, activation.page_reservation_.pages(),
++                     expected);
++        const bool owner_ok = activation.page_reservation_.belongs_to(pages_->physical_pool());
++        if (!owner_ok || activation.page_reservation_.pages() != expected) {
++            const std::uint32_t frontier_pages =
++                activation.activation_frontier_ ? pages_for_tokens(*activation.activation_frontier_) : 0U;
++            const auto& pool = pages_->physical_pool();
++            std::fprintf(stderr,
++                         "[ninfer] activation mismatch: frontier=%u frontier_pages=%u page_count=%u "
++                         "entitlement=%u reservation=%u expected=%u deferred=%u defer=%d "
++                         "owner_ok=%d pool_usable=%u pool_alloc=%u pool_reserved=%u pool_avail=%u\n",
++                         activation.activation_frontier_ ? *activation.activation_frontier_ : 0U,
++                         frontier_pages, address.page_count, activation.requested_entitlement_,
++                         activation.page_reservation_.pages(), expected, deferred_missing,
++                         activation.defer_missing_replicas_ ? 1 : 0, owner_ok ? 1 : 0,
++                         pool.usable_pages(), pool.allocated_pages(), pool.reserved_pages(),
++                         pool.available_pages());
+             throw std::logic_error("KV activation capacity reservation changed");
+         }
+         for (std::uint32_t page = 0; page < address.page_count; ++page) {
+@@ -1748,8 +1792,19 @@ public:
+         if (entitlement > page_capacity_) {
+             throw std::invalid_argument("KV entitlement exceeds the address page capacity");
+         }
+-        pages_->physical_pool().resize_reservation(address.reservation,
+-                                                   entitlement - address.page_count);
++        const std::uint32_t reserved_before = address.reservation.pages();
++        // Grow-only: the reservation may already carry more than "entitlement - page_count"
++        // (deferred lanes keep the not-yet-materialized replicas in it). Shrinking to the bare
++        // growth here discarded that budget and a later restore spent it, which is exactly the
++        // activation/restore gap this lane measures.
++        const std::uint32_t needed = entitlement - address.page_count;
++        if (needed > address.reservation.pages()) {
++            pages_->physical_pool().resize_reservation(address.reservation, needed);
++        }
++        std::fprintf(stderr,
++                     "[ninfer] resize_ent: entitlement=%u page_count=%u reservation %u -> %u\n",
++                     entitlement, address.page_count, reserved_before,
++                     address.reservation.pages());
+     }
+ 
+     void release_growth_entitlement(KVAddressSpaceHandle handle) {
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
+index 2ef4d6c..5b297b9 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
+@@ -132,9 +132,16 @@ StartResult ProgramImpl::start_request(MaterializationTransaction& transaction)
+             text_kv_pages->physical_pool().usable_pages() != 0 &&
+             text_kv_pages->physical_pool().usable_pages() <
+                 text_kv_addresses->logical_page_capacity();
+-        const bool kv_within =
+-            actual.device.main_kv_pages <= expected.device.main_kv_pages &&
+-            actual.device.backend_kv_pages <= expected.device.backend_kv_pages;
++        // In ring mode the plan's Device KV figures are a demand (pressure may rewrite them)
++        // rather than a per-lane ceiling, while the lane may legitimately hold a resident window
++        // up to its logical entitlement. Bound the actual footprint by that entitlement; the
++        // non-ring path keeps exact plan equality.
++        const std::uint32_t main_kv_bound =
++            ring_active ? details.text_kv_page_entitlement : expected.device.main_kv_pages;
++        const std::uint32_t backend_kv_bound =
++            ring_active ? details.backend_kv_page_entitlement : expected.device.backend_kv_pages;
++        const bool kv_within = actual.device.main_kv_pages <= main_kv_bound &&
++                               actual.device.backend_kv_pages <= backend_kv_bound;
+         const bool match = ring_active
+                                ? (actual.device.active_lanes == expected.device.active_lanes &&
+                                   actual.device.state_slots == expected.device.state_slots &&
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
+index 81046e2..8b5683a 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
+@@ -1369,12 +1369,16 @@ void ProgramImpl::publish_materialization_transfers(MaterializationTransaction&
+         transaction.state_restore.reset();
+         transaction.state_restored = true;
+     }
++    std::fprintf(stderr, "[ninfer] probe-restore-ready: text=%zu backend=%zu\n",
++                 transaction.text_restores.size(), transaction.backend_restores.size());
+     for (const MaterializationTransaction::KVRestorePage& restore : transaction.text_restores) {
+         text_kv_pages->publish_device_replica(restore.logical);
+     }
+     for (const MaterializationTransaction::KVRestorePage& restore : transaction.backend_restores) {
+         backend_kv_pages->publish_device_replica(restore.logical);
+     }
++    std::fprintf(stderr, "[ninfer] probe-publish-done: text=%zu backend=%zu\n",
++                 transaction.text_restores.size(), transaction.backend_restores.size());
+     transaction.text_restores.clear();
+     transaction.text_restore_destinations.clear();
+     transaction.backend_restores.clear();
+-- 
+2.55.0.windows.4
+

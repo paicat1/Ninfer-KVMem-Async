@@ -8760,3 +8760,4 @@ p2 观测：variant a ALL3_PASS 71.8 s / variant b `tail=False` 71.6 s（观测�
 2. 第二批：Broken 页 release 前置过滤、全量回滚替代 Broken 泄漏、`release_marked_extents` 逐 extent 隔离、pressure `change.pages` 别名审计。
 3. 第三批：`publish_pressure_work` 的 `terminate_with_reason` 收敛。
 4. 提交与转正：源码改动未提交（需用户令牌逐条审批）；产物 `candidate`，运行判据过后按 T-PROMOTE 转正。
+- 引擎树发布机械化 20261130_222046：line-coder390@1354531 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

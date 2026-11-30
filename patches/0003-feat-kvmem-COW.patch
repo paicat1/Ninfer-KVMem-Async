@@ -1,0 +1,233 @@
+From 85c9aae1ad3bcb484dfbbccfbd6c0ce442070e0f Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Mon, 30 Nov 2026 06:46:38 +0800
+Subject: [PATCH 3/5] =?UTF-8?q?feat(kvmem):=20COW=20=E5=B0=BE=E9=A1=B5?=
+ =?UTF-8?q?=E6=94=B9=E9=81=93=E4=B8=8E=E6=88=AA=E6=96=AD=E5=AD=97=E6=AE=B5?=
+ =?UTF-8?q?=E8=AF=8A=E6=96=AD?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- partial_tail_cow_required: 仅 refs>1 或 Host 副本不 current 时 fork，私有 Host 尾页改走 defer。
+- 新增 tail cow(current)/trunc(11 字段)/walk(defer,budget) 诊断打印与 kv_sink_pages 访问器。
+---
+ .temp_msg.txt                                 |  4 ++
+ .../qwen3_5/program/planning/request_plan.cpp | 19 ++++++-
+ .../src/models/qwen3_5/program/program_impl.h |  5 ++
+ .../qwen3_5/program/storage/context.cpp       | 34 +++++++++++-
+ .../program/transactions/materialization.cpp  | 54 ++++++++++++++++++-
+ 5 files changed, 111 insertions(+), 5 deletions(-)
+ create mode 100644 .temp_msg.txt
+
+diff --git a/.temp_msg.txt b/.temp_msg.txt
+new file mode 100644
+index 0000000..992844c
+--- /dev/null
++++ b/.temp_msg.txt
+@@ -0,0 +1,4 @@
++feat(kvmem): COW 尾页改道与截断字段诊断
++
++- partial_tail_cow_required: 仅 refs>1 或 Host 副本不 current 时 fork，私有 Host 尾页改走 defer。
++- 新增 tail cow(current)/trunc(11 字段)/walk(defer,budget) 诊断打印与 kv_sink_pages 访问器。
+\ No newline at end of file
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/request_plan.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/request_plan.cpp
+index 5fe2a8a..21f960e 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/request_plan.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/request_plan.cpp
+@@ -537,6 +537,12 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
+         plan->source_mode                     = must_retain_private_source
+                                                      ? runtime::PrivateSourceMode::Retain
+                                                      : runtime::PrivateSourceMode::ConsumeToActive;
++        // LOCAL DIAG (2026-11-29, tail-cow survey; remove after the five-item round).
++        // Answers "which mode did this request actually take, and who forced it".
++        std::fprintf(stderr, "[diag] src mode: mode=%d must_retain=%d base=%u anchors=%zu\n",
++                     static_cast<int>(plan->source_mode),
++                     must_retain_private_source ? 1 : 0, plan->reuse_base,
++                     source->long_anchors.size());
+         if (!base.allow_prefix_reuse || !prompt.identity.reusable) { return std::nullopt; }
+         if (selected.kind == runtime::CheckpointKind::SessionEndpoint) {
+             if (selected.ordinal != 0) {
+@@ -660,8 +666,17 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
+         for (const LongAnchorCheckpoint& anchor : source->long_anchors) {
+             optional_states.push_back(anchor.state);
+         }
+-        if (std::find(optional_states.begin(), optional_states.end(), endpoint) !=
+-            optional_states.end()) {
++        // LOCAL DIAG (2026-11-29, tail-cow survey; remove after the five-item round).
++        // Answers "did an anchor/rewrite image force Consume back to Retain".
++        const bool endpoint_aliased =
++            std::find(optional_states.begin(), optional_states.end(), endpoint) !=
++            optional_states.end();
++        std::fprintf(stderr,
++                     "[diag] anchor alias: endpoint_in_optional=%d anchors=%zu rewrite_kept=%d\n",
++                     endpoint_aliased ? 1 : 0, source->long_anchors.size(),
++                     (plan->rewrite_disposition == RewriteCheckpointDisposition::RetainExisting &&
++                      source->rewrite_state) ? 1 : 0);
++        if (endpoint_aliased) {
+             plan->source_mode = runtime::PrivateSourceMode::Retain;
+         } else {
+             std::vector<StateImageHandle> unique;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+index 29aad22..818130b 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+@@ -1733,6 +1733,11 @@ private:
+     restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
+                                const KVAddressSpaceHandle& address,
+                                std::span<const std::uint32_t> logical_pages);
++    // 2026-11-29: attention-sink page count (single source of truth = proto_kv_sink_pages()).
++    // Exposed so callers outside storage\context.cpp (materialization) can pass the same sink guard
++    // to demote_kv_pages_to_host instead of re-deriving it (startup.cpp:103 already carries one
++    // "MIRRORS ... exactly" copy and warns about drift; a third copy is not acceptable).
++    [[nodiscard]] std::uint32_t kv_sink_pages() const;
+     void release_sequence_kv_strict(SequenceState& sequence) noexcept;
+ 
+     [[nodiscard]] std::uint32_t kv_lease_growth_margin_tokens() const noexcept {
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index 29d61b3..553195d 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -809,7 +809,27 @@ bool ProgramImpl::partial_tail_cow_required(const KVAddressSpaceStore& addresses
+     const LogicalKVPageStore& pages =
+         (&addresses == text_kv_addresses.get()) ? *text_kv_pages : *backend_kv_pages;
+     const LogicalKVPageHandle tail = addresses.logical_page(address, required - 1U);
+-    return pages.address_references(tail) > 1 || !pages.device_resident(tail);
++    // LOCAL DIAG (2026-11-29, tail-cow survey; remove after the five-item round).
++    // Answers "is the tail page device-resident, how many addresses reference it, and is COW
++    // actually required" -- the single variable that decides whether the fork shrink is 0 or 1 page.
++    const std::uint32_t tail_refs    = pages.address_references(tail);
++    const bool tail_resident         = pages.device_resident(tail);
++    // 2026-11-29 (b): fork only when the tail is SHARED (refs>1) or when its Host replica cannot be
++    // used. A private tail that merely sits on the Host is recoverable through the normal H2D path
++    // (materialization's tail floor restores it), so it must not force the whole-range fork that
++    // disables defer and ends in the full-pool restore (measured: reserved=446/472 -> 429).
++    bool replica_current = false;
++    if (!tail_resident && pages.host_resident(tail)) {
++        const HostKVPageReplica replica = pages.host_replica(tail);
++        replica_current = replica.content_epoch == pages.content_epoch(tail) &&
++                          replica.committed_columns == pages.committed_columns(tail);
++    }
++    const bool cow = tail_refs > 1 || (!tail_resident && !replica_current);
++    std::fprintf(stderr,
++                 "[diag] tail cow: frontier=%u tail=%u refs=%u resident=%d current=%d cow=%d\n",
++                 frontier, required - 1U, tail_refs, tail_resident ? 1 : 0,
++                 replica_current ? 1 : 0, cow ? 1 : 0);
++    return cow;
+ }
+ 
+ std::uint32_t
+@@ -1549,6 +1569,9 @@ void ProgramImpl::resize_sequence_kv_entitlement(SequenceState& sequence, std::u
+         (sequence.kv->backend.has_value() != (backend_pages != 0))) {
+         throw std::invalid_argument("KV resize entitlement does not match the sequence bundle");
+     }
++    // LOCAL DIAG (2026-11-29, 500 addr-inactive survey): who resizes and on what state.
++    std::fprintf(stderr, "[diag] kv resize: active=%d text_pages=%u backend_pages=%u\n",
++                 text_kv_addresses->active(sequence.kv->text) ? 1 : 0, text_pages, backend_pages);
+     text_kv_addresses->resize_entitlement(sequence.kv->text, text_pages);
+     if (sequence.kv->backend) {
+         backend_kv_addresses->resize_entitlement(*sequence.kv->backend, backend_pages);
+@@ -1561,6 +1584,12 @@ void ProgramImpl::bind_sequence_kv(SequenceState& sequence) {
+     const bool text_active = text_kv_addresses->active(sequence.kv->text);
+     const bool backend_active =
+         sequence.kv->backend && backend_kv_addresses->active(*sequence.kv->backend);
++    // LOCAL DIAG (2026-11-29, 500 addr-inactive survey): which bundle state is bind() seeing.
++    std::fprintf(stderr, "[diag] kv bind: active=%d row=%d backend_active=%d backend_row=%d lane=%d\n",
++                 text_active ? 1 : 0, text_kv_addresses->bound_row(sequence.kv->text),
++                 backend_active ? 1 : 0,
++                 sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : -1,
++                 static_cast<int>(sequence.lane));
+     if (sequence.kv->backend && text_active != backend_active) {
+         throw std::logic_error("KV address-space activation is not bundle-atomic");
+     }
+@@ -2686,6 +2715,9 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
+ }
+ } // namespace
+ 
++// 2026-11-29: thin accessor so other translation units get the SAME sink count (no copy to drift).
++std::uint32_t ProgramImpl::kv_sink_pages() const { return proto_kv_sink_pages(); }
++
+ void ProgramImpl::ensure_sequence_kv_lease(SequenceState& sequence, std::uint32_t main_tokens,
+                                            std::uint32_t backend_tokens) {
+     if (!context_cache.kv_lease_growth) { return; }
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
+index 8b5683a..4d6e7d3 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
+@@ -627,8 +627,50 @@ void ProgramImpl::prepare_consumed_source(MaterializationTransaction& transactio
+                     HostKVPageReplicaRelease{.pages = target.pages, .page = tail};
+             }
+         }
+-        if (!target.addresses->can_destructive_truncate_inactive(target.address, target.frontier,
+-                                                                 target.releases_stale_host_tail)) {
++        const bool trunc_pass = target.addresses->can_destructive_truncate_inactive(
++            target.address, target.frontier, target.releases_stale_host_tail);
++        // LOCAL DIAG (2026-11-29): name the rejection group. Fields are recomputed here because
++        // `tail` / `columns` above live inside the `target_pages != 0` scope.
++        {
++            const std::uint32_t dbg_pages = kv_pages_for_frontier(target.frontier);
++            const std::uint32_t dbg_cols =
++                dbg_pages == 0U
++                    ? 0U
++                    : target.frontier - (dbg_pages - 1U) *
++                                            static_cast<std::uint32_t>(kPagedKVPageSize);
++            std::uint32_t dbg_tail_committed = 0U;
++            bool dbg_tail_host               = false;
++            bool dbg_tail_trunc              = true;
++            bool dbg_suffix_ok               = true;
++            if (dbg_pages != 0U) {
++                const LogicalKVPageHandle dbg_tail =
++                    target.addresses->logical_page(target.address, dbg_pages - 1U);
++                dbg_tail_committed = target.pages->committed_columns(dbg_tail);
++                dbg_tail_host      = target.pages->host_resident(dbg_tail);
++                dbg_tail_trunc =
++                    target.pages->can_destructive_truncate_inactive(dbg_tail, dbg_cols);
++            }
++            const std::uint32_t dbg_mapped = target.addresses->mapped_pages(target.address);
++            for (std::uint32_t page = dbg_pages; page < dbg_mapped; ++page) {
++                if (!target.pages->can_release_reference(
++                        target.addresses->logical_page(target.address, page), false)) {
++                    dbg_suffix_ok = false;
++                    break;
++                }
++            }
++            std::fprintf(stderr,
++                         "[diag] trunc: valid=%d active=%d row=%d committed=%u frontier=%u wr=%d "
++                         "tail_cols=%u tail_committed=%u tail_host=%d tail_trunc=%d suffix_ok=%d "
++                         "pass=%d\n",
++                         target.addresses->valid(target.address) ? 1 : 0,
++                         target.addresses->active(target.address) ? 1 : 0,
++                         static_cast<int>(target.addresses->bound_row(target.address)),
++                         target.addresses->committed_frontier(target.address), target.frontier,
++                         target.releases_stale_host_tail ? 1 : 0, dbg_cols, dbg_tail_committed,
++                         dbg_tail_host ? 1 : 0, dbg_tail_trunc ? 1 : 0, dbg_suffix_ok ? 1 : 0,
++                         trunc_pass ? 1 : 0);
++        }
++        if (!trunc_pass) {
+             throw std::logic_error("consumed source KV is not destructively truncatable");
+         }
+     }
+@@ -864,6 +906,12 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
+                                        : 0U;
+         return missing > room;
+     };
++    // 2026-11-29: C-scheme tail-fix REMOVED. It ran before prepare_activation, so the target
++    // address was not active yet and restore_kv_pages_from_host raised "KV address space is not
++    // active" (500 on req#17/req#25). Evidence: probe-drop id=L2526 (the demote it issued)
++    // immediately followed by the invariant failure, with no [diag] tail restore line (the print
++    // sits after the throwing call). The 429 path must be fixed after activation, or by
++    // materializing the tail through the reservation instead of the active-address restore.
+     bool defer_text_replicas = false;
+     if (text_prefix_fork) {
+         transaction.text_source_restore_reservation.emplace(
+@@ -936,6 +984,8 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
+                 restore_budget = std::min<std::uint32_t>(
+                     missing, room > kDeferredSlack ? room - kDeferredSlack : room);
+             }
++            std::fprintf(stderr, "[diag] walk: defer=%d missing=%u budget=%u\n",
++                         defer ? 1 : 0, missing, restore_budget);
+             std::uint32_t restored = 0;
+             for (std::uint32_t index = 0; index < mapped; ++index) {
+                 const std::uint32_t page = defer ? mapped - 1U - index : index;
+-- 
+2.55.0.windows.4
+

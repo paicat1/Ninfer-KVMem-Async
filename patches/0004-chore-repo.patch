@@ -1,0 +1,28 @@
+From d33cd8f225977e655ebde76595a85870ddb5be83 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Mon, 30 Nov 2026 06:46:49 +0800
+Subject: [PATCH 4/5] =?UTF-8?q?chore(repo):=20=E7=A7=BB=E9=99=A4=E4=B8=B4?=
+ =?UTF-8?q?=E6=97=B6=E6=8F=90=E4=BA=A4=E4=BF=A1=E6=81=AF=E6=96=87=E4=BB=B6?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .temp_msg.txt | 4 ----
+ 1 file changed, 4 deletions(-)
+ delete mode 100644 .temp_msg.txt
+
+diff --git a/.temp_msg.txt b/.temp_msg.txt
+deleted file mode 100644
+index 992844c..0000000
+--- a/.temp_msg.txt
++++ /dev/null
+@@ -1,4 +0,0 @@
+-feat(kvmem): COW 尾页改道与截断字段诊断
+-
+-- partial_tail_cow_required: 仅 refs>1 或 Host 副本不 current 时 fork，私有 Host 尾页改走 defer。
+-- 新增 tail cow(current)/trunc(11 字段)/walk(defer,budget) 诊断打印与 kv_sink_pages 访问器。
+\ No newline at end of file
+-- 
+2.55.0.windows.4
+

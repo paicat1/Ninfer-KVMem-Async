@@ -809,7 +809,27 @@ bool ProgramImpl::partial_tail_cow_required(const KVAddressSpaceStore& addresses
     const LogicalKVPageStore& pages =
         (&addresses == text_kv_addresses.get()) ? *text_kv_pages : *backend_kv_pages;
     const LogicalKVPageHandle tail = addresses.logical_page(address, required - 1U);
-    return pages.address_references(tail) > 1 || !pages.device_resident(tail);
+    // LOCAL DIAG (2026-11-29, tail-cow survey; remove after the five-item round).
+    // Answers "is the tail page device-resident, how many addresses reference it, and is COW
+    // actually required" -- the single variable that decides whether the fork shrink is 0 or 1 page.
+    const std::uint32_t tail_refs    = pages.address_references(tail);
+    const bool tail_resident         = pages.device_resident(tail);
+    // 2026-11-29 (b): fork only when the tail is SHARED (refs>1) or when its Host replica cannot be
+    // used. A private tail that merely sits on the Host is recoverable through the normal H2D path
+    // (materialization's tail floor restores it), so it must not force the whole-range fork that
+    // disables defer and ends in the full-pool restore (measured: reserved=446/472 -> 429).
+    bool replica_current = false;
+    if (!tail_resident && pages.host_resident(tail)) {
+        const HostKVPageReplica replica = pages.host_replica(tail);
+        replica_current = replica.content_epoch == pages.content_epoch(tail) &&
+                          replica.committed_columns == pages.committed_columns(tail);
+    }
+    const bool cow = tail_refs > 1 || (!tail_resident && !replica_current);
+    std::fprintf(stderr,
+                 "[diag] tail cow: frontier=%u tail=%u refs=%u resident=%d current=%d cow=%d\n",
+                 frontier, required - 1U, tail_refs, tail_resident ? 1 : 0,
+                 replica_current ? 1 : 0, cow ? 1 : 0);
+    return cow;
 }
 
 std::uint32_t
@@ -1549,6 +1569,9 @@ void ProgramImpl::resize_sequence_kv_entitlement(SequenceState& sequence, std::u
         (sequence.kv->backend.has_value() != (backend_pages != 0))) {
         throw std::invalid_argument("KV resize entitlement does not match the sequence bundle");
     }
+    // LOCAL DIAG (2026-11-29, 500 addr-inactive survey): who resizes and on what state.
+    std::fprintf(stderr, "[diag] kv resize: active=%d text_pages=%u backend_pages=%u\n",
+                 text_kv_addresses->active(sequence.kv->text) ? 1 : 0, text_pages, backend_pages);
     text_kv_addresses->resize_entitlement(sequence.kv->text, text_pages);
     if (sequence.kv->backend) {
         backend_kv_addresses->resize_entitlement(*sequence.kv->backend, backend_pages);
@@ -1561,6 +1584,12 @@ void ProgramImpl::bind_sequence_kv(SequenceState& sequence) {
     const bool text_active = text_kv_addresses->active(sequence.kv->text);
     const bool backend_active =
         sequence.kv->backend && backend_kv_addresses->active(*sequence.kv->backend);
+    // LOCAL DIAG (2026-11-29, 500 addr-inactive survey): which bundle state is bind() seeing.
+    std::fprintf(stderr, "[diag] kv bind: active=%d row=%d backend_active=%d backend_row=%d lane=%d\n",
+                 text_active ? 1 : 0, text_kv_addresses->bound_row(sequence.kv->text),
+                 backend_active ? 1 : 0,
+                 sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : -1,
+                 static_cast<int>(sequence.lane));
     if (sequence.kv->backend && text_active != backend_active) {
         throw std::logic_error("KV address-space activation is not bundle-atomic");
     }
@@ -2278,7 +2307,9 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
     for (const LogicalKVPageHandle logical : slot.handles) {
         if (!pages.valid(logical) || !pages.device_resident(logical)) { continue; }
         pages.release_active_reference(logical);
-        (void)pages.drop_device_replica(logical);
+        if (pages.drop_device_replica(logical)) {
+            std::fprintf(stderr, "[ninfer] probe-drop: id=L2281\n");
+        }
     }
     slot.handles.clear();
     slot.submitted = false;
@@ -2321,6 +2352,7 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
     // keep. If that is not enough the second pass gives up the retrieved pages too, so the caller is
     // guaranteed to get the room it asked for whenever the Device can supply it at all.
     std::uint32_t demoted   = 0;
+    std::uint32_t skip_duplicate = 0;   // 第5缺陷：同页在一批内出现两次的跳过计数
     std::uint32_t page      = sink_pages;
     bool second_pass        = false;
     // LOCAL FIX (挂账42 第二步, 2026-10-11): batch the D2H demotion. The page-full stall inside a
@@ -2389,7 +2421,10 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
                 }
                 const double p3 = now_ms();
                 pages.release_active_reference(logical);
-                if (pages.drop_device_replica(logical)) { ++demoted; }
+                if (pages.drop_device_replica(logical)) {
+                    ++demoted;
+                    std::fprintf(stderr, "[ninfer] probe-drop: id=L2394\n");
+                }
                 const double p4 = now_ms();
                 fallback_prepare += p1 - p0;
                 fallback_copy += p2 - p1;
@@ -2450,7 +2485,10 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
         const double t_publish1 = kDemoteProfile ? now_ms() : 0.0;
         for (const LogicalKVPageHandle logical : pending) {
             pages.release_active_reference(logical);
-            if (pages.drop_device_replica(logical)) { ++demoted; }
+            if (pages.drop_device_replica(logical)) {
+                ++demoted;
+                std::fprintf(stderr, "[ninfer] probe-drop: id=L2458\n");
+            }
         }
         const double t_tail1 = kDemoteProfile ? now_ms() : 0.0;
         pending.clear();
@@ -2500,6 +2538,13 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
             // through `can_pin_source`, which requires the writer reference to be clear; an active
             // sequence keeps one on every mapped page and these pages are outside the window.
             pages.set_writer(logical, false);
+            // 第5缺陷（2026-11-28）：COW/别名页可经两条地址偏移走到同一个 logical page。
+            // 同批第二次入 extent 会在 publish 第二次 attach 时抛，留下 PARTIAL 残态。
+            // 与 demote_other_addresses_to_host 的 2026-10-02 去重同款（本文件 :2052）。
+            if (std::find(batch.begin(), batch.end(), logical) != batch.end()) {
+                ++skip_duplicate;
+                continue;
+            }
             batch.push_back(logical);
             if (batch.size() < kDemoteBatchPages) { continue; }
             // v2.1: every full batch goes async while a ring slot is free; everything after the
@@ -2517,10 +2562,19 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
             pages.release_active_reference(logical);
             if (!pages.drop_device_replica(logical)) { continue; }
             ++demoted;
+            std::fprintf(stderr, "[ninfer] probe-drop: id=L2526\n");
         }
     }
     // Flush the trailing partial batch (scan ran out, target met, or cancellation fired).
     (void)flush_batch(batch, false, nullptr);
+    if (skip_duplicate != 0) {
+        static std::chrono::steady_clock::time_point last_dup_log{};
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_dup_log > std::chrono::seconds(30)) {
+            last_dup_log = now;
+            std::fprintf(stderr, "[ninfer] demote batch duplicate skipped: %u\n", skip_duplicate);
+        }
+    }
     return demoted;
 }
 
@@ -2660,6 +2714,9 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
     }
 }
 } // namespace
+
+// 2026-11-29: thin accessor so other translation units get the SAME sink count (no copy to drift).
+std::uint32_t ProgramImpl::kv_sink_pages() const { return proto_kv_sink_pages(); }
 
 void ProgramImpl::ensure_sequence_kv_lease(SequenceState& sequence, std::uint32_t main_tokens,
                                            std::uint32_t backend_tokens) {
@@ -3269,7 +3326,11 @@ void ProgramImpl::trim_sequence_kv(SequenceState& sequence, std::uint32_t main_t
     if (backend_tokens != 0 && !sequence.kv->backend) {
         throw std::logic_error("backend KV trim requested without an allocation");
     }
+    const std::uint32_t mapped_before = text_kv_addresses->mapped_pages(sequence.kv->text);
     text_kv_addresses->destructive_truncate(sequence.kv->text, main_tokens);
+    const std::uint32_t mapped_after = text_kv_addresses->mapped_pages(sequence.kv->text);
+    std::fprintf(stderr, "[ninfer] trim: main_tokens=%u page_count %u -> %u\n", main_tokens,
+                 mapped_before, mapped_after);
     if (sequence.kv->backend) {
         backend_kv_addresses->destructive_truncate(*sequence.kv->backend, backend_tokens);
     }

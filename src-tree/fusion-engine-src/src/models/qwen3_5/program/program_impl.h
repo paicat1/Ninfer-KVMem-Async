@@ -1733,6 +1733,11 @@ private:
     restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
                                const KVAddressSpaceHandle& address,
                                std::span<const std::uint32_t> logical_pages);
+    // 2026-11-29: attention-sink page count (single source of truth = proto_kv_sink_pages()).
+    // Exposed so callers outside storage\context.cpp (materialization) can pass the same sink guard
+    // to demote_kv_pages_to_host instead of re-deriving it (startup.cpp:103 already carries one
+    // "MIRRORS ... exactly" copy and warns about drift; a third copy is not acceptable).
+    [[nodiscard]] std::uint32_t kv_sink_pages() const;
     void release_sequence_kv_strict(SequenceState& sequence) noexcept;
 
     [[nodiscard]] std::uint32_t kv_lease_growth_margin_tokens() const noexcept {

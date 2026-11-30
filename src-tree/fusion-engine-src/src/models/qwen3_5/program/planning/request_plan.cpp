@@ -537,6 +537,12 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
         plan->source_mode                     = must_retain_private_source
                                                      ? runtime::PrivateSourceMode::Retain
                                                      : runtime::PrivateSourceMode::ConsumeToActive;
+        // LOCAL DIAG (2026-11-29, tail-cow survey; remove after the five-item round).
+        // Answers "which mode did this request actually take, and who forced it".
+        std::fprintf(stderr, "[diag] src mode: mode=%d must_retain=%d base=%u anchors=%zu\n",
+                     static_cast<int>(plan->source_mode),
+                     must_retain_private_source ? 1 : 0, plan->reuse_base,
+                     source->long_anchors.size());
         if (!base.allow_prefix_reuse || !prompt.identity.reusable) { return std::nullopt; }
         if (selected.kind == runtime::CheckpointKind::SessionEndpoint) {
             if (selected.ordinal != 0) {
@@ -660,8 +666,17 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
         for (const LongAnchorCheckpoint& anchor : source->long_anchors) {
             optional_states.push_back(anchor.state);
         }
-        if (std::find(optional_states.begin(), optional_states.end(), endpoint) !=
-            optional_states.end()) {
+        // LOCAL DIAG (2026-11-29, tail-cow survey; remove after the five-item round).
+        // Answers "did an anchor/rewrite image force Consume back to Retain".
+        const bool endpoint_aliased =
+            std::find(optional_states.begin(), optional_states.end(), endpoint) !=
+            optional_states.end();
+        std::fprintf(stderr,
+                     "[diag] anchor alias: endpoint_in_optional=%d anchors=%zu rewrite_kept=%d\n",
+                     endpoint_aliased ? 1 : 0, source->long_anchors.size(),
+                     (plan->rewrite_disposition == RewriteCheckpointDisposition::RetainExisting &&
+                      source->rewrite_state) ? 1 : 0);
+        if (endpoint_aliased) {
             plan->source_mode = runtime::PrivateSourceMode::Retain;
         } else {
             std::vector<StateImageHandle> unique;
@@ -917,6 +932,31 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
             source != nullptr ? (source->kv ? &*source->kv : nullptr)
                               : (shared_source->kv ? &*shared_source->kv : nullptr);
         if (source_kv == nullptr) { throw std::logic_error("checkpoint has no KV address space"); }
+        // 2026-11-30 (fix ③): clamp BEFORE summary/begin publication. The rewrite-checkpoint path
+        // (PrivateTurnClosure / PrivateResponseReplay) later needs a column truncation, and column
+        // truncation requires the tail page Device-resident (kv_store.h:737-754). A Host-only
+        // partial tail previously died downstream with "prefill unit exceeded the admitted prompt
+        // suffix" (admitted suffix 616 vs actual 626, excess 10 = the clamp drop) because
+        // summary.reusable_prompt_tokens / BeginSummary / Prefill.base were all fixed at the
+        // pre-clamp frontier. Deciding here keeps every consumer on one value. Scoped to that path
+        // only: the private-endpoint path serves host-backed tails through its own restore.
+        if (is_rewrite_checkpoint_restore(plan->reuse) && plan->reuse_base != 0U &&
+            plan->reuse_base % static_cast<std::uint32_t>(kPagedKVPageSize) != 0U) {
+            const std::uint32_t clamp_pages = kv_pages_for_frontier(plan->reuse_base);
+            if (clamp_pages <= text_kv_addresses->mapped_pages(source_kv->text)) {
+                const LogicalKVPageHandle clamp_tail =
+                    text_kv_addresses->logical_page(source_kv->text, clamp_pages - 1U);
+                if (!text_kv_pages->device_resident(clamp_tail)) {
+                    const std::uint32_t clamp_before = plan->reuse_base;
+                    plan->reuse_base =
+                        (clamp_pages - 1U) * static_cast<std::uint32_t>(kPagedKVPageSize);
+                    plan->summary.reusable_prompt_tokens = plan->reuse_base;
+                    std::fprintf(stderr,
+                                 "[diag] plan-clamp: path=%d frontier=%u -> %u (tail host-only)\n",
+                                 static_cast<int>(plan->reuse), clamp_before, plan->reuse_base);
+                }
+            }
+        }
         const std::uint32_t backend_frontier =
             backend_frontier_at(speculative_backend, plan->reuse_base);
         if (plan->source_mode == runtime::PrivateSourceMode::Retain) {

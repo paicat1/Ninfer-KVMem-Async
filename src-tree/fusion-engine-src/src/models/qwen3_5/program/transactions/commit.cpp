@@ -132,9 +132,16 @@ StartResult ProgramImpl::start_request(MaterializationTransaction& transaction) 
             text_kv_pages->physical_pool().usable_pages() != 0 &&
             text_kv_pages->physical_pool().usable_pages() <
                 text_kv_addresses->logical_page_capacity();
-        const bool kv_within =
-            actual.device.main_kv_pages <= expected.device.main_kv_pages &&
-            actual.device.backend_kv_pages <= expected.device.backend_kv_pages;
+        // In ring mode the plan's Device KV figures are a demand (pressure may rewrite them)
+        // rather than a per-lane ceiling, while the lane may legitimately hold a resident window
+        // up to its logical entitlement. Bound the actual footprint by that entitlement; the
+        // non-ring path keeps exact plan equality.
+        const std::uint32_t main_kv_bound =
+            ring_active ? details.text_kv_page_entitlement : expected.device.main_kv_pages;
+        const std::uint32_t backend_kv_bound =
+            ring_active ? details.backend_kv_page_entitlement : expected.device.backend_kv_pages;
+        const bool kv_within = actual.device.main_kv_pages <= main_kv_bound &&
+                               actual.device.backend_kv_pages <= backend_kv_bound;
         const bool match = ring_active
                                ? (actual.device.active_lanes == expected.device.active_lanes &&
                                   actual.device.state_slots == expected.device.state_slots &&

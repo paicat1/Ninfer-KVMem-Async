@@ -98,6 +98,21 @@ public:
         if (membership.empty() || free_count_ == 0 || membership.size() > free_membership_count_) {
             return std::nullopt;
         }
+        // 第5缺陷安全网（2026-11-28）：同一逻辑页在批内出现两次时，预检（publish 的
+        // can_attach_host_replica 扫描）在 attach 前对两条记录都会放行，第二次 attach 才失败，
+        // 从而留下 PARTIAL 残态。这里在分配/pin 之前拒绝重复，保证任何漏去重的 builder 最多
+        // 得到一次可见 decline，不会产生 Broken 之外的中间态。
+        for (std::size_t i = 0; i < membership.size(); ++i) {
+            for (std::size_t j = i + 1U; j < membership.size(); ++j) {
+                if (membership[i] == membership[j]) {
+                    std::fprintf(stderr,
+                                 "[ninfer] host KV membership duplicate declined: page=%llu of %llu\n",
+                                 static_cast<unsigned long long>(i),
+                                 static_cast<unsigned long long>(membership.size()));
+                    return std::nullopt;
+                }
+            }
+        }
         for (const LogicalKVPageHandle page : membership) {
             if (!pages.can_pin_source(page) || pages.host_resident(page)) { return std::nullopt; }
         }
@@ -237,15 +252,27 @@ public:
                                                   .content_epoch     = entry.epoch,
                                                   .committed_columns = entry.coverage});
             } catch (...) {
-                // MID-LOOP failure: some replicas are already attached, so this extent is NOT rolled
-                // back -- rolling back would leave those replicas pointing into a freed extent, which is
-                // strictly worse than a partial publish. The extent stays Published and the caller sees
-                // a decline; the pages that did attach keep working, the missing ones are simply absent,
-                // and the line below says exactly that so nobody has to guess which of the two happened.
+                // 第5缺陷（2026-11-28）：attach 中途失败时，extent 已在上面置 Published，
+                // reservation 的 abort() 因 valid() 要求 Reserved 而空转——残态会一直留到
+                // 下一次 release_unreferenced()/partition 才炸。这里不再保留 Published：
+                // 先把尚未 attach 的页的 source pin 放掉（已 attach 的页在本轮已 unpin），
+                // 再把 extent 标 Broken；Broken 不参与任何 valid/扫描/partition 路径，
+                // 成员表与 allocation 保留到进程重启（有界泄漏，见设计稿 §4.3）。
+                std::uint32_t pending = node;
+                for (std::uint32_t rest = index; rest < extent.page_count; ++rest) {
+                    if (pending == kInvalidIndex) { break; }
+                    try {
+                        extent.page_store->unpin_source(memberships_[pending].page);
+                    } catch (...) {
+                        // pin already zero: leave it; Broken still keeps this extent out of scans.
+                    }
+                    pending = memberships_[pending].next;
+                }
+                extent.state = ExtentState::Broken;
                 std::fprintf(stderr,
                              "[ninfer] publish PARTIAL: page=%u of %u attached=%u reason=attach-threw; "
-                             "extent left published, caller sees a decline\n",
-                             index, extent.page_count, index);
+                             "extent=%u marked Broken (membership and allocation retained until restart)\n",
+                             index, extent.page_count, index, reservation.descriptor_);
                 return std::nullopt;
             }
             extent.page_store->unpin_source(entry.page);
@@ -430,18 +457,47 @@ public:
                     extent_scan_scratch_.push_back(index);
                 }
             }
+            const auto should_release = [](const LogicalKVPageStore& pages,
+                                           LogicalKVPageHandle page, std::uint32_t) {
+                return pages.address_references(page) == 0 && pages.source_pins(page) == 0;
+            };
             for (const std::uint32_t index : extent_scan_scratch_) {
-                const std::size_t bytes =
-                    partition_extent(index, [](const LogicalKVPageStore& pages,
-                                               LogicalKVPageHandle page, std::uint32_t) {
-                        return pages.address_references(page) == 0 && pages.source_pins(page) == 0;
-                    });
-                if (bytes > std::numeric_limits<std::size_t>::max() - released_bytes) {
-                    std::terminate();
+                // 第5缺陷（2026-11-28）：单个 extent 的账目异常不再 terminate 整个进程。
+                // partition_extent 的校验段在任何突变之前抛出，隔离是干净的；突变段只可能
+                // 遇到 bad_alloc 类，标 Broken 后 RAII 兜底，无悬垂崩溃路径。
+                try {
+                    const std::size_t bytes = partition_extent(index, should_release);
+                    if (bytes > std::numeric_limits<std::size_t>::max() - released_bytes) {
+                        std::fprintf(stderr,
+                                     "[ninfer] host KV released byte count overflow; saturating\n");
+                        released_bytes = std::numeric_limits<std::size_t>::max();
+                    } else {
+                        released_bytes += bytes;
+                    }
+                } catch (const std::exception& error) {
+                    Extent& broken = extents_[index];
+                    if (broken.state == ExtentState::Published) {
+                        broken.state = ExtentState::Broken;
+                        std::fprintf(stderr,
+                                     "[ninfer] host KV extent quarantined: index=%u pages=%u reason=%s\n",
+                                     index, broken.page_count,
+                                     error.what() != nullptr ? error.what() : "unknown");
+                    }
+                } catch (...) {
+                    Extent& broken = extents_[index];
+                    if (broken.state == ExtentState::Published) {
+                        broken.state = ExtentState::Broken;
+                        std::fprintf(stderr,
+                                     "[ninfer] host KV extent quarantined: index=%u pages=%u reason=unknown\n",
+                                     index, broken.page_count);
+                    }
                 }
-                released_bytes += bytes;
             }
-        } catch (...) { std::terminate(); }
+        } catch (...) {
+            // scan/scratch 自身失败时没有任何突变，保持 store 原样返回。
+            std::fprintf(stderr,
+                         "[ninfer] release_unreferenced scan failed; Host KV store left unchanged\n");
+        }
         return released_bytes;
     }
 
@@ -452,6 +508,10 @@ private:
         Free,
         Reserved,
         Published,
+        // 第5缺陷（2026-11-28）：publish 中途 attach 失败后，extent 不再回到任何可回收状态。
+        // Broken 不参与 valid()/扫描/partition：成员表与 allocation 保留到进程重启（有界泄漏），
+        // 以此换取"残态绝不再进 partition，不会把账目异常升级成 abort()"。
+        Broken,
     };
 
     struct Extent {
@@ -560,6 +620,10 @@ private:
 
     void release_marked_extents() {
         for (const std::uint32_t index : affected_extents_) {
+            // Broken/已释放的 extent 不再进入 partition（第5缺陷：Broken 只做隔离，不回收）。
+            if (index >= extents_.size() || extents_[index].state != ExtentState::Published) {
+                continue;
+            }
             (void)partition_extent(
                 index, [&](const LogicalKVPageStore&, LogicalKVPageHandle, std::uint32_t node) {
                     return release_marks_[node] == release_stamp_;
@@ -599,6 +663,17 @@ private:
                 replica.page_offset != offset || replica.membership_node != node ||
                 replica.content_epoch != entry.epoch ||
                 replica.committed_columns != entry.coverage) {
+                // 第5缺陷诊断（2026-11-28）：一次打印即可定案，不必再解 dump。
+                std::fprintf(stderr,
+                             "[ninfer] host KV partition mismatch: extent=%u offset=%u node=%u "
+                             "entry={extent=%u offset=%u epoch=%llu coverage=%u} "
+                             "replica={same_extent=%d offset=%u node=%u epoch=%llu coverage=%u}\n",
+                             index, offset, node, entry.extent, entry.offset,
+                             static_cast<unsigned long long>(entry.epoch), entry.coverage,
+                             replica.extent == old ? 1 : 0, replica.page_offset,
+                             replica.membership_node,
+                             static_cast<unsigned long long>(replica.content_epoch),
+                             replica.committed_columns);
                 throw std::logic_error("Host KV extent membership disagrees with its replica");
             }
             const bool release = should_release(*pages, entry.page, node);

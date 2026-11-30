@@ -573,6 +573,41 @@ void ProgramImpl::prepare_consumed_source(MaterializationTransaction& transactio
         release_if_unreferenced(rewrite);
     }
 
+    // 2026-11-30 (fix ①, page-boundary lazy rollback): column truncation of a consumed source needs
+    // the tail page Device-resident (kv_store.h:737-754); a Host-only partial tail therefore died
+    // with "consumed source KV is not destructively truncatable" (req#89: committed=196604 ->
+    // frontier=195286, tail 64->22 columns, tail_host=1). Clamp the reuse frontier down to the page
+    // boundary instead: the dropped suffix (<64 tokens) is re-prefilled, the truncate only removes
+    // whole pages, and the value reported as reuse_base equals what is actually committed (no gap).
+    if (transaction.plan && transaction.plan->impl_ && source.kv &&
+        transaction.plan->impl_->reuse_base != 0U) {
+        AdmissionCandidateImpl& mutable_details = *transaction.plan->impl_;
+        const std::uint32_t base                = mutable_details.reuse_base;
+        if (base % static_cast<std::uint32_t>(kPagedKVPageSize) != 0U) {
+            const std::uint32_t base_pages = kv_pages_for_frontier(base);
+            if (base_pages <= text_kv_addresses->mapped_pages(source.kv->text)) {
+                const LogicalKVPageHandle tail_page =
+                    text_kv_addresses->logical_page(source.kv->text, base_pages - 1U);
+                if (!text_kv_pages->device_resident(tail_page)) {
+                    mutable_details.reuse_base =
+                        (base_pages - 1U) * static_cast<std::uint32_t>(kPagedKVPageSize);
+                    std::fprintf(stderr,
+                                 "[diag] rollback: frontier=%u -> %u (tail host-only, drop <=63 tok)\n",
+                                 base, mutable_details.reuse_base);
+                    // 2026-11-30 (fix ②): Prefill was filled by value at :366 before this clamp, so
+                    // staged.base/cursor still hold the pre-clamp frontier while everything else
+                    // (truncate, text_kv_valid, backend) follows the clamped value -- prefill.cpp:617
+                    // then sees text_kv_valid < base and throws. Keep both copies in step.
+                    RequestControl& prefill_ctl = requests[details.destination.value];
+                    if (prefill_ctl.prefill) {
+                        prefill_ctl.prefill->base   = mutable_details.reuse_base;
+                        prefill_ctl.prefill->cursor = mutable_details.reuse_base;
+                    }
+                }
+            }
+        }
+    }
+
     struct TruncateTarget {
         KVAddressSpaceStore* addresses = nullptr;
         LogicalKVPageStore* pages      = nullptr;
@@ -627,8 +662,50 @@ void ProgramImpl::prepare_consumed_source(MaterializationTransaction& transactio
                     HostKVPageReplicaRelease{.pages = target.pages, .page = tail};
             }
         }
-        if (!target.addresses->can_destructive_truncate_inactive(target.address, target.frontier,
-                                                                 target.releases_stale_host_tail)) {
+        const bool trunc_pass = target.addresses->can_destructive_truncate_inactive(
+            target.address, target.frontier, target.releases_stale_host_tail);
+        // LOCAL DIAG (2026-11-29): name the rejection group. Fields are recomputed here because
+        // `tail` / `columns` above live inside the `target_pages != 0` scope.
+        {
+            const std::uint32_t dbg_pages = kv_pages_for_frontier(target.frontier);
+            const std::uint32_t dbg_cols =
+                dbg_pages == 0U
+                    ? 0U
+                    : target.frontier - (dbg_pages - 1U) *
+                                            static_cast<std::uint32_t>(kPagedKVPageSize);
+            std::uint32_t dbg_tail_committed = 0U;
+            bool dbg_tail_host               = false;
+            bool dbg_tail_trunc              = true;
+            bool dbg_suffix_ok               = true;
+            if (dbg_pages != 0U) {
+                const LogicalKVPageHandle dbg_tail =
+                    target.addresses->logical_page(target.address, dbg_pages - 1U);
+                dbg_tail_committed = target.pages->committed_columns(dbg_tail);
+                dbg_tail_host      = target.pages->host_resident(dbg_tail);
+                dbg_tail_trunc =
+                    target.pages->can_destructive_truncate_inactive(dbg_tail, dbg_cols);
+            }
+            const std::uint32_t dbg_mapped = target.addresses->mapped_pages(target.address);
+            for (std::uint32_t page = dbg_pages; page < dbg_mapped; ++page) {
+                if (!target.pages->can_release_reference(
+                        target.addresses->logical_page(target.address, page), false)) {
+                    dbg_suffix_ok = false;
+                    break;
+                }
+            }
+            std::fprintf(stderr,
+                         "[diag] trunc: valid=%d active=%d row=%d committed=%u frontier=%u wr=%d "
+                         "tail_cols=%u tail_committed=%u tail_host=%d tail_trunc=%d suffix_ok=%d "
+                         "pass=%d\n",
+                         target.addresses->valid(target.address) ? 1 : 0,
+                         target.addresses->active(target.address) ? 1 : 0,
+                         static_cast<int>(target.addresses->bound_row(target.address)),
+                         target.addresses->committed_frontier(target.address), target.frontier,
+                         target.releases_stale_host_tail ? 1 : 0, dbg_cols, dbg_tail_committed,
+                         dbg_tail_host ? 1 : 0, dbg_tail_trunc ? 1 : 0, dbg_suffix_ok ? 1 : 0,
+                         trunc_pass ? 1 : 0);
+        }
+        if (!trunc_pass) {
             throw std::logic_error("consumed source KV is not destructively truncatable");
         }
     }
@@ -864,6 +941,12 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
                                        : 0U;
         return missing > room;
     };
+    // 2026-11-29: C-scheme tail-fix REMOVED. It ran before prepare_activation, so the target
+    // address was not active yet and restore_kv_pages_from_host raised "KV address space is not
+    // active" (500 on req#17/req#25). Evidence: probe-drop id=L2526 (the demote it issued)
+    // immediately followed by the invariant failure, with no [diag] tail restore line (the print
+    // sits after the throwing call). The 429 path must be fixed after activation, or by
+    // materializing the tail through the reservation instead of the active-address restore.
     bool defer_text_replicas = false;
     if (text_prefix_fork) {
         transaction.text_source_restore_reservation.emplace(
@@ -936,6 +1019,8 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
                 restore_budget = std::min<std::uint32_t>(
                     missing, room > kDeferredSlack ? room - kDeferredSlack : room);
             }
+            std::fprintf(stderr, "[diag] walk: defer=%d missing=%u budget=%u\n",
+                         defer ? 1 : 0, missing, restore_budget);
             std::uint32_t restored = 0;
             for (std::uint32_t index = 0; index < mapped; ++index) {
                 const std::uint32_t page = defer ? mapped - 1U - index : index;
@@ -1369,12 +1454,16 @@ void ProgramImpl::publish_materialization_transfers(MaterializationTransaction& 
         transaction.state_restore.reset();
         transaction.state_restored = true;
     }
+    std::fprintf(stderr, "[ninfer] probe-restore-ready: text=%zu backend=%zu\n",
+                 transaction.text_restores.size(), transaction.backend_restores.size());
     for (const MaterializationTransaction::KVRestorePage& restore : transaction.text_restores) {
         text_kv_pages->publish_device_replica(restore.logical);
     }
     for (const MaterializationTransaction::KVRestorePage& restore : transaction.backend_restores) {
         backend_kv_pages->publish_device_replica(restore.logical);
     }
+    std::fprintf(stderr, "[ninfer] probe-publish-done: text=%zu backend=%zu\n",
+                 transaction.text_restores.size(), transaction.backend_restores.size());
     transaction.text_restores.clear();
     transaction.text_restore_destinations.clear();
     transaction.backend_restores.clear();

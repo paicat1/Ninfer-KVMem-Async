@@ -614,6 +614,8 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
             reserve_state_entitlement(sequence, state_slots);
             refresh_state_views(sequence);
         } else if (is_rewrite_checkpoint_restore(request_plan.reuse)) {
+            std::fprintf(stderr, "[diag] rewrite-restore: text_kv_valid=%u base=%u backend_valid=%u\n",
+                         sequence.text_kv_valid, base, backend_kv_valid(sequence));
             if (!sequence.kv || sequence.text_kv_valid < base) {
                 throw std::logic_error("resident rewrite checkpoint has no complete KV allocation");
             }

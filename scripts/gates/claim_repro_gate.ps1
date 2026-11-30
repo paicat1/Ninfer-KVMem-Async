@@ -75,6 +75,10 @@ foreach ($f in $files) {
         $add = @()
         $add += @(& git -C $root -c core.quotepath=false diff --cached -U0 -- $rel 2>$null | Where-Object { $_ -match '^\+' -and $_ -notmatch '^\+\+\+' })
         $add += @(& git -C $root -c core.quotepath=false diff -U0 -- $rel 2>$null | Where-Object { $_ -match '^\+' -and $_ -notmatch '^\+\+\+' })
+        # 2026-11-30（用户批）：纯链接行豁免。索引/目录类文件里 `- [标题](路径)` 的标题文字
+        # 是目标文件名（常含"退化/卡死"等词），不是本文件做出的归因断言；若按归因词拦，
+        # 只能靠改历史文件名绕过。仅 diff 模式过滤新增的链接行，-All/-Paths 审计模式不变。
+        $add = @($add | Where-Object { $_ -notmatch '^\+\s*[-*]\s*\[[^\]]+\]\([^)]+\)\s*$' })
         $txt = ($add -join "`n")
         if (-not $txt) { continue }
     } else {

@@ -316,3 +316,26 @@
 | `docs/06-设计与规范/结构快照-仓库与本地对应-20261101.md` | 结构快照：仓库分支与本地目录的对应关系（2026-11-01 版） |
 | `docs/06-设计与规范/规格-办公室侧改动与验证清单-CB-20261030.md` | 规格：办公室侧改动与验证清单（代码由实验机实施） |
 | `docs/compact-结论-20261115.md` | DSH 压缩配置排查结论（2026-11-15） |
+
+## 补录 · 2026-11-30（长会话暴死三层修复 · 代码位点与验证配方）
+
+> 本轮新增/变更的代码位点与验证方法（只记结构，不记过程叙事）。
+
+| 类别 | 位置 | 作用 |
+|---|---|---|
+| 修① 页边界懒回退 | `engine-src/.../transactions/materialization.cpp:582-604` | 尾页 host-only 时把 `reuse_base` 下压到页边界，整页截断 |
+| 修② Prefill 同步 | `materialization.cpp:597-605` | 钳制后回写 `requests[lane].prefill->base/cursor` |
+| 修③ 规划期钳制 | `.../planning/request_plan.cpp:935-959` | 仅 `PrivateTurnClosure/PrivateResponseReplay`；同步 `summary.reusable_prompt_tokens` |
+| 诊断 · tail cow | `.../storage/context.cpp:799-820` | 每请求打印尾页 refs/resident/current/cow |
+| 诊断 · trunc | `materialization.cpp:631-690` | 截断谓词 11 字段（valid/active/row/committed/frontier/wr/tail_*/suffix_ok/pass） |
+| 诊断 · walk | `materialization.cpp:944-947` | defer/missing/budget |
+| 诊断 · rollback | `materialization.cpp:596` | 钳制发生时的前后 frontier |
+| 诊断 · plan-clamp | `request_plan.cpp:952-956` | 规划期钳制（admission 前） |
+| 诊断 · rewrite-restore | `prefill.cpp:616-618` | `text_kv_valid/base/backend_valid` |
+| 起服契约门 | `scripts/start_guard.ps1` / `evidence/starts/start_contract.json` | 逐项对照；差异须 `-DiffReason` |
+
+**验证配方**：起服日志必须 `SERVE_TEE_LOG_MODE=full`（无 `.gz`）；判据 grep：
+`[diag] plan-clamp`（admission 前）、`[diag] rewrite-restore`（`text_kv_valid == base`）、
+`HTTP 500`=0、`exceeded the admitted prompt suffix`=0、`consumed source KV is not destructively truncatable`=0。
+
+> 复现记录：`evidence/repro/fix3_baosi_three_layers_20261130.md`（本节判据的运行记录）。

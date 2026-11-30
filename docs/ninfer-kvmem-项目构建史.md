@@ -8761,3 +8761,59 @@ p2 观测：variant a ALL3_PASS 71.8 s / variant b `tail=False` 71.6 s（观测�
 3. 第三批：`publish_pressure_work` 的 `terminate_with_reason` 收敛。
 4. 提交与转正：源码改动未提交（需用户令牌逐条审批）；产物 `candidate`，运行判据过后按 T-PROMOTE 转正。
 - 引擎树发布机械化 20261130_222046：line-coder390@1354531 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §256 长会话暴死捕获与三层归因（2026-11-30 · 工作树追加，未提交）
+> 复现记录：`evidence/repro/fix3_baosi_three_layers_20261130.md`（条件 + 运行记录，含 A1/A2/B1/B2 四行）。
+
+
+**现象**：DSH 真实会话在 151K 上下文、单轮输出顶满 32,768 后，下一轮进入检查点路径即 HTTP 500。
+
+**第一层（列截断拒绝）**：分支回退时目标 frontier 落在页中，需要把尾页从 64 列截到 22 列；该轮尾页在 Host
+（`tail_host=1`、`device_replica` 缺失），`kv_store.h:743/:753` 两个截断变体都要求设备副本 → 抛
+`consumed source KV is not destructively truncatable`。
+[EVIDENCE] logs\test_diag_trunc.log:117937 `[diag] rollback: frontier=142069 -> 142016`；L117938-117939 trunc pass=1；
+抛点 materialization.cpp:630-632。
+
+**第二层（admitted_begin 未同步）**：修①把复用前沿钳到页边界后，`Prefill.base/cursor` 已跟随，但
+`request->admitted_begin` 在 admission 阶段由 `summary.reusable_prompt_tokens` 固化，仍是钳制前值 →
+`prefill.cpp:617` 判 `text_kv_valid(207488) < base(207527)` 成立 → 抛 `resident rewrite checkpoint has no complete KV allocation`。
+[EVIDENCE] logs\test_fix1_verify.log `[diag] rewrite-restore`（修②前无此行）；实锤打印 `text_kv_valid=207488 base=207527 backend_valid=207487`。
+
+**第三层（suffix 账目）**：修②同步 Prefill 后，admitted suffix 仍按钳制前值记账：
+admitted suffix = 201,778 − 201,162 = 616；实际需 = 201,778 − 201,152 = 626；超出 10 = 钳制丢弃量 →
+`engine_core.h:1488` 抛 `prefill unit exceeded the admitted prompt suffix`。
+[EVIDENCE] logs\test_fix2_verify.log req#62（19:39:41）段；`[diag] rewrite-restore: text_kv_valid=201152 base=201152 backend_valid=201151`。
+
+**归因结论**：三层同源——"钳制发生在消费者固化之后"。修①在 materialization 钳制，而 Prefill（admission 期按值拷贝）
+与 admitted_begin（admission 期发布）都已固化；修②只补了前者，后者要求钳制前移到规划期。
+
+## §257 三层修复的机制与证据（2026-11-30 · 工作树追加，未提交）
+
+| 层 | 修法 | 位点 | 证据 |
+|---|---|---|---|
+| ① | 页边界懒回退：尾页 host-only 时把 reuse_base 下压到页边界，整页截断 | materialization.cpp:582-604 | `[diag] rollback: 142069 -> 142016`；trunc ×2 pass=1 |
+| ② | Prefill base/cursor 回写（取该 lane 的 RequestControl） | materialization.cpp:597-605 | 复现后 `text_kv_valid==base` |
+| ③ | 规划期钳制（仅 PrivateTurnClosure/PrivateResponseReplay）+ summary 同步 + plan-clamp 打印 | request_plan.cpp:935-959 | `[diag] plan-clamp: path=3 …` 出现于 admission 前 |
+
+**③ 的 path-gate 理由**：PrivateEndpoint 路径带宿主化尾页本来正常（req#59-61 实证），其恢复机制不经过
+rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_base 联动 `mtp_bridge` 决策（request_plan.cpp:766）。
+
+**验证**（logs\test_fix3_verify.log，65,281 行）：
+`[diag] plan-clamp` ×3（118545→118528、137135→137088 ×2）；`[diag] rewrite-restore` ×2 且两次相等
+（46341==46341、110333==110333，backend 为 base−1）；`HTTP 500` = 0；`exceeded the admitted prompt suffix` = 0。
+
+## §258 双实例验证与 429 定性（2026-11-30 · 工作树追加，未提交）
+
+**双实例**：
+- 实例 A（fix① + 修②前）：分支回退 500 复现，打印三值 207488/207527/207487；
+- 实例 B（fix③ 后）：同一形态（满输出→检查点路径）在 46,341 与 110,333 两次经过 rewrite-restore，数值相等，无 500。
+
+**429 定性**：本轮 `req#27` 在约 137K 收到 `HTTP 429 server overloaded`（2 次），属深池过载家族，
+与三层 500 家族不同源；修③ 未改 429 路径。
+**未解释观测**：上一轮（fix①/②）跑到 191K 才 429，本轮 137K 即 429；差异原因未定，留待慢态/过载立项。
+
+**新挂账**：
+1. 137K vs 191K 的 429 提前：原因未定。
+2. `avformat-63.dll` 构建期拷贝步骤被占用失败（exe 链接正常），DLL 版本未逐一核对。
+3. 三份历史 exe 映像（`.run27892/.run21024/.run4236`，约 2.1 GB）待删除门处理。
+4. 深池慢态（170K→191K 段 decode 两位数）“context cache exhausted: an idle Engine found no placement” 双会话 KV 耗尽，待立项。

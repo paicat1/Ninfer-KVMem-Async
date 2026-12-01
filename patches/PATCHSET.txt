@@ -88,3 +88,12 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-diag-engine-429.patch` sha256 `ae9492a3983cdf15339f2bf379450311b3efcc16ee6a6cc33387b55b12fcf2b1`
+
+## 追加（publish_engine 20261202_070943）
+
+- 本节起 patches/*.patch 计数 = 44，PATCHSET_FINGERPRINT = `2EDC247212C64E8E045FF8463EE9A22404C49F9B6BC7E38BC211BB3723BC4374`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 3 份：
+  - `0001-diag-engine.patch` sha256 `b5ede9f810086fcf2a0090125b925eeb1d60c7862b667469ed0d6adb9a610f14`
+  - `0002-diag-kvmem-429-planner-seal.patch` sha256 `cb194eda18d113bffcb8db754bed1447ffada728e102ce20f265b8e371d3d3bb`
+  - `0003-fix-kvmem-revalidate-19.patch` sha256 `d0fe647bad5cda18b2d6d8b3a6bc04ea2d37c06c183873831a580ae78f7c49cf`

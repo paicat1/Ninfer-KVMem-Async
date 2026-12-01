@@ -1,0 +1,136 @@
+From 3ff706a5b0c5838e646fd6148d04a9b7d3411703 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Tue, 1 Dec 2026 23:12:09 +0800
+Subject: [PATCH 1/3] =?UTF-8?q?diag(engine):=20=E6=94=BE=E7=BD=AE/?=
+ =?UTF-8?q?=E6=8F=90=E4=BA=A4/=E8=A7=A3=E7=A0=81=E6=AD=A5=E8=A1=A5?=
+ =?UTF-8?q?=E8=A7=82=E6=B5=8B=E6=89=93=E5=8D=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 429 抛点 detail、inspect 三早退、cow-src 双源、admit 前后状态。
+- planner 空结果与无 plan 两形态，带 stop_reason 与 budget_exhausted。
+- decode 步 trim 与 commit 计时、commit 后 selection 计时与 host_backed 单趟统计。
+---
+ .../src/models/qwen3_5/program/decode.cpp     | 13 ++++++++++
+ .../qwen3_5/program/storage/context.cpp       | 24 ++++++++++++++++---
+ .../engine/context_cache/resource_manager.h   | 23 ++++++++++++++++--
+ 3 files changed, 55 insertions(+), 5 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
+index 27540e7..4b01c18 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
+@@ -719,7 +719,14 @@ ProgramImpl::decode_ordinary_batch(std::span<const std::uint32_t> lanes,
+             const TokenId token        = ordinary_host_egress->sampled_tokens[row];
+             validate_licensed_tokens(std::span<const TokenId>(&token, 1));
+             sequence.text_kv_valid = base_E + 1;
++            const auto commit_t0 = std::chrono::steady_clock::now();
+             commit_sequence_kv(sequence, sequence.text_kv_valid, 0);
++            const auto commit_t1 = std::chrono::steady_clock::now();
++            std::fprintf(stderr, "[diag] decode-step: commit_us=%llu\n",
++                         static_cast<unsigned long long>(
++                             std::chrono::duration_cast<std::chrono::microseconds>(commit_t1 -
++                                                                                   commit_t0)
++                                 .count()));
+             sequence.tail_hidden_valid = true;
+             sequence.ledger.push_back(token);
+             sequence.prefix_identity.append_generated(1, sequence.rope_delta);
+@@ -1338,7 +1345,13 @@ runtime::ExecutionTiming ProgramImpl::resolve_non_speculative_pending(
+     } else if (request.pending.kind == PendingKind::Ordinary) {
+         settle_state_fork(sequence);
+     }
++    const auto trim_t0 = std::chrono::steady_clock::now();
+     trim_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
++    const auto trim_t1 = std::chrono::steady_clock::now();
++    std::fprintf(stderr, "[diag] decode-step: trim_us=%llu\n",
++                 static_cast<unsigned long long>(
++                     std::chrono::duration_cast<std::chrono::microseconds>(trim_t1 - trim_t0)
++                         .count()));
+     if (terminal) { sequence.mtp_draft_count = 0; }
+     request.lifecycle = terminal ? Lifecycle::Finishable : Lifecycle::Active;
+     request.pending   = {};
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index 553195d..439a017 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -3305,14 +3305,32 @@ void ProgramImpl::commit_sequence_kv(SequenceState& sequence, std::uint32_t main
+             text_kv_addresses->logical_page_capacity()) {
+         const bool has_backend =
+             backend_tokens != 0 && sequence.kv->backend && backend_kv_addresses && backend_kv_pages;
+-        install_resident_selection(decoder ? &decoder->text_kv : nullptr,
+-                                   proto_pages_for_tokens(main_tokens), *text_kv_addresses,
+-                                   *text_kv_pages, sequence.kv->text, "text", "commit");
++        const std::uint32_t sel_pages = proto_pages_for_tokens(main_tokens);
++        const auto sel_t0             = std::chrono::steady_clock::now();
++        install_resident_selection(decoder ? &decoder->text_kv : nullptr, sel_pages,
++                                   *text_kv_addresses, *text_kv_pages, sequence.kv->text, "text",
++                                   "commit");
+         if (has_backend) {
+             install_resident_selection(backend_kv_cache(), proto_pages_for_tokens(backend_tokens),
+                                        *backend_kv_addresses, *backend_kv_pages,
+                                        *sequence.kv->backend, "backend", "commit");
+         }
++        const auto sel_t1 = std::chrono::steady_clock::now();
++        std::uint32_t sel_host_backed = 0;
++        {
++            const std::uint32_t sel_limit =
++                std::min(sel_pages, text_kv_addresses->mapped_pages(sequence.kv->text));
++            for (std::uint32_t sel_page = 0; sel_page < sel_limit; ++sel_page) {
++                const LogicalKVPageHandle sel_handle =
++                    text_kv_addresses->logical_page(sequence.kv->text, sel_page);
++                if (!text_kv_pages->device_resident(sel_handle)) { ++sel_host_backed; }
++            }
++        }
++        std::fprintf(stderr, "[diag] commit: pages=%u host_backed=%u sel_us=%llu\n", sel_pages,
++                     sel_host_backed,
++                     static_cast<unsigned long long>(
++                         std::chrono::duration_cast<std::chrono::microseconds>(sel_t1 - sel_t0)
++                             .count()));
+     }
+ 
+     if (hybrid_) { hybrid_publish_blocks(sequence); }
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
+index 7687f9a..eb698ad 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
+@@ -505,7 +505,11 @@ public:
+         std::optional<Choice> selected =
+             plan_materialization(program, prompt, base, *destination, candidates, publication_order,
+                                  planning_started, provisional_demand, allowance);
+-        if (!selected) { return {.readiness = Readiness::TemporarilyBlocked}; }
++        if (!selected) {
++            // LOCAL DIAG (2026-12-01, W2 第四出口): planner produced no placement.
++            std::fprintf(stderr, "[diag] placement: blocked=planner-empty\n");
++            return {.readiness = Readiness::TemporarilyBlocked};
++        }
+         return {
+             .readiness = selected->needs_transfer() ? Readiness::NeedsTransfer : Readiness::Ready,
+             .choice    = std::move(selected),
+@@ -2718,7 +2722,22 @@ private:
+                                        return input.id == planned->candidate;
+                                    })
+                     : candidate_inputs.end();
+-        if (!planned || !planned->plan || selected_candidate == candidate_inputs.end()) {
++        if (!planned) {
++            // LOCAL DIAG (2026-12-01, W2): planner returned nothing at all.
++            std::fprintf(stderr, "[diag] planner: fail cand=%zu result=empty\n",
++                         candidate_inputs.size());
++            return std::nullopt;
++        }
++        if (!planned->plan) {
++            // LOCAL DIAG (2026-12-01, W2): planner returned a result without a plan.
++            std::fprintf(stderr,
++                         "[diag] planner: fail cand=%zu result=has plan=0 stop_reason=%d "
++                         "budget_exhausted=%d\n",
++                         candidate_inputs.size(), static_cast<int>(planned->diagnostics.stop_reason),
++                         planned->diagnostics.budget_exhausted ? 1 : 0);
++            return std::nullopt;
++        }
++        if (selected_candidate == candidate_inputs.end()) {
+             return std::nullopt;
+         }
+ 
+-- 
+2.55.0.windows.4
+

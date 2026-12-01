@@ -1,0 +1,145 @@
+From 7f399c3fbe9204912b0574257318ebee2b04e3da Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Wed, 2 Dec 2026 06:57:09 +0800
+Subject: [PATCH 2/3] =?UTF-8?q?diag(kvmem):=20429=20=E5=86=85=E5=9B=A0?=
+ =?UTF-8?q?=E9=93=BE=E8=A1=A5=E6=89=93=E5=8D=B0=EF=BC=88planner=20?=
+ =?UTF-8?q?=E9=80=80=E5=87=BA=E7=A0=81=E3=80=81seal=20=E8=BE=93=E5=85=A5?=
+ =?UTF-8?q?=E8=BE=93=E5=87=BA=E4=B8=8E=E5=A4=B4=E6=96=87=E4=BB=B6=E8=A7=82?=
+ =?UTF-8?q?=E6=B5=8B=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../program/planning/pressure_planner.cpp     | 27 +++++++++++++++++--
+ .../context_cache/materialization_planner.h   | 26 +++++++++++++++---
+ .../engine/context_cache/resource_manager.h   |  1 +
+ 3 files changed, 49 insertions(+), 5 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure_planner.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure_planner.cpp
+index c23b878..4b57aca 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure_planner.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure_planner.cpp
+@@ -1511,17 +1511,40 @@ std::optional<PressurePlanningSessionImpl::AdmissionCandidate>
+ PressurePlanningSessionImpl::seal(qwen3_5::AssessedPressureTarget&& assessed,
+                                   const PreparedPromptData& prompt,
+                                   runtime::FinalScheduleIntent intent) {
++    std::fprintf(stderr, "[diag] seal-enter\n");
+     if (assessed.session_ != this || assessed.session_generation_ != generation || scratch_live ||
+         assessed.target_index_ >= targets.size() || !assessed.executable_ ||
+         assessed.capture_executable_ ||
+         assessed.assessment_.physical_status != runtime::MaterializationPhysicalStatus::Feasible) {
+         throw std::logic_error("pressure assessment is not sealable as materialization");
+     }
++    {
++        const auto& ow = assessed.assessment_.owner_outcomes;
++        std::uint32_t retained = 0, evicted = 0, checkpoints = 0;
++        for (const auto& o : ow) {
++            switch (o.disposition) {
++                case runtime::VictimDisposition::Retained: ++retained; break;
++                case runtime::VictimDisposition::Evicted: ++evicted; break;
++                default: ++evicted; break;
++            }
++            checkpoints += o.dropped_checkpoints;
++        }
++        std::fprintf(stderr,
++                     "[diag] seal-input: owners=%zu retained=%u evicted=%u ckpt_dropped=%u\n",
++                     ow.size(), retained, evicted, checkpoints);
++    }
+     std::optional<AdmissionCandidate> sealed = std::move(assessed.executable_);
+     assessed.reset();
+     program->select_shared_captures(*sealed, prompt, intent.shared_capture_frontiers);
+-    if (sealed->impl_->blocked_host_allocation_bytes != 0 ||
+-        program->revalidate_materialization(*sealed, prompt) != runtime::PreflightStatus::Ready) {
++    const bool seal_blocked = sealed->impl_->blocked_host_allocation_bytes != 0;
++    const runtime::PreflightStatus seal_reval =
++        seal_blocked ? runtime::PreflightStatus::Ready
++                     : program->revalidate_materialization(*sealed, prompt);
++    if (seal_blocked || seal_reval != runtime::PreflightStatus::Ready) {
++        std::fprintf(stderr, "[diag] seal: fail reason=%s bytes=%llu status=%d\n",
++                     seal_blocked ? "blocked-host" : "revalidate",
++                     static_cast<unsigned long long>(sealed->impl_->blocked_host_allocation_bytes),
++                     static_cast<int>(seal_reval));
+         return std::nullopt;
+     }
+     return sealed;
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/materialization_planner.h b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/materialization_planner.h
+index 141f8ef..3e4d91a 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/materialization_planner.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/materialization_planner.h
+@@ -243,7 +243,10 @@ public:
+                 std::optional<ResourcePlan> sealed = program.seal_identity(
+                     *selected.candidate, prompt,
+                     FinalScheduleIntent{.shared_capture_frontiers = shared_frontiers});
+-                if (!sealed) { return std::nullopt; }
++                if (!sealed) {
++                    std::fprintf(stderr, "[diag] planner: exit=1 reason=select-fast-unsealed\n");
++                    return std::nullopt;
++                }
+                 trace("[mat-debug] SELECT-FAST cand=%u now=%llu fut=%llu total=%llu "
+                       "prefill_tok=%llu reused_tok=%u stop=%s\n",
+                       identity_best->candidate_index,
+@@ -427,6 +430,8 @@ public:
+                                                           rung->demote_kept);
+                 assessed = session.assess(escape);
+             } else {
++                std::fprintf(stderr,
++                             "[diag] planner: exit=2 reason=ladder-exhausted-fallback\n");
+                 escape   = session.root_maximal_target(candidates[root_candidate_index].id);
+                 assessed = session.assess(escape);
+             }
+@@ -446,7 +451,13 @@ public:
+                 goal = logical_goal(assessment.candidate, assessment.source_mode,
+                                     assessment.owner_outcomes);
+             }
+-            if (!goal) { return std::nullopt; }
++            if (!goal) {
++                const int goal_attempted =
++                    assessment.physical_status == MaterializationPhysicalStatus::Feasible ? 1 : 0;
++                std::fprintf(stderr, "[diag] planner: exit=3 reason=no-goal phy=%d attempted=%d\n",
++                             static_cast<int>(assessment.physical_status), goal_attempted);
++                return std::nullopt;
++            }
+             const FoldedCost cost =
+                 fold_assessment(candidates[root_candidate_index], assessment, pressure.owner_policy,
+                                 pressure.checkpoint_policy, machine_cost);
+@@ -749,6 +760,11 @@ public:
+                             const std::uint32_t arena_before = session.optional_targets_remaining();
+                             const std::optional<LadderRung> rescue_rung =
+                                 find_ladder_rung(rescue_id);
++                            std::fprintf(stderr,
++                                         "[diag] planner: probe-rescue cand=%u rung=%d "
++                                         "fallback=%s\n",
++                                         static_cast<unsigned>(candidate), rescue_rung ? 1 : 0,
++                                         rescue_rung ? "recency" : "maximal");
+                             const auto rescue =
+                                 rescue_rung ? session.recency_maximal_target(
+                                                   rescue_id, rescue_rung->sacrifice,
+@@ -1003,7 +1019,11 @@ public:
+             // now and is re-planned on a later scheduling pass, exactly like any other admission
+             // that does not fit yet. Throwing here escaped to the worker loop and failed every
+             // request (private-checkpoint-pressure scenario).
+-            if (!sealed) { return std::nullopt; }
++            if (!sealed) {
++                std::fprintf(stderr,
++                             "[diag] planner: exit=5 reason=clear-all-unsealed transient=1\n");
++                return std::nullopt;
++            }
+             incumbent.root_maximal = true;
+         }
+         // The seal (and any fallback) is committed; release the claim so a concurrent
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
+index eb698ad..50d4c9e 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
+@@ -2738,6 +2738,7 @@ private:
+             return std::nullopt;
+         }
+         if (selected_candidate == candidate_inputs.end()) {
++            std::fprintf(stderr, "[diag] planner: exit=6 reason=candidate-mismatch\n");
+             return std::nullopt;
+         }
+ 
+-- 
+2.55.0.windows.4
+

@@ -161,3 +161,4 @@
 - 备份位：`engine\lineage\`（gitignored，永久只读）；test-run 为空，self-built 现役为 8E437B71（11-23）。
 - 引擎树发布机械化 20261130_222046：line-coder390@1354531 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261201_080528：line-coder390@00db30d 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+- 引擎树发布机械化 20261202_070943：line-coder390@c0add99 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

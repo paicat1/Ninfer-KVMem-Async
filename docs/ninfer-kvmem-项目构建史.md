@@ -8860,3 +8860,4 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 **编译**：1001F3C14A520624（decode.cpp +13/context.cpp +21/-3，第一次 exe 锁失败→停服重编，BUILD-EXIT=0 21:27）。
 
 **待续**：restore-step 打印（fetch_us，CODE 已提案待批）；冷机对照实验（同件同 prompt 开机时长变量）；三批打印 commit 攒批（resource_manager.h/decode.cpp/context.cpp 三文件，令牌）。
+- 引擎树发布机械化 20261202_070943：line-coder390@c0add99 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

@@ -8838,3 +8838,25 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 
 **§259 补记（2026-12-01 02:0x）**：build-1208b 冷编成功——BUILD-EXIT=0（01:52:34），新 exe sha16=B228FBBF261617F7（691,408,896B，ARCH-GATE sm_120a=384 OK），四条打印二进制检索全 True。失败链：DLL 锁（exit 10）→换目录；request_plan.cpp(968) C2440（unique_ptr 误 cast）→plan.get() 修复；冷编 41 分钟。[EVIDENCE] build_engine.log 尾（BUILD-EXIT=0+ARCH-GATE OK）；TELE 独立 Get-FileHash+ASCII 检索。起服契约 -Exe 仍指 build-1208a（新路径起服需用户定改契约或 -DiffReason）；commit 攒批等令牌。
 - 引擎树发布机械化 20261201_080528：line-coder390@00db30d 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §260 慢态分段计时批+DSH 深池压测：host_backed=3003 实测与中速带发现（2026-12-01 19:53-23:10）
+
+**背景**：断电恢复后分段计时批（两行打印）上机（1001F3C14A520624，pid 18752，21:30 起服），DSH 热液喷口观测站项目压测 8 轮（req#1-68，上下文 36K→223K/85%，span 最大 3208 页）。
+
+**分段计时判据收口（候选 1/2 双死）**：trim_us=1-36μs、sel_us avg=26/max=113μs、commit 全程 host_backed=0（浅池）——上午慢态（3 tok/s）的 250-400ms/token 不在这三段。判据测前写死（交叉审核收敛）。
+
+**host_backed=3003 实测（本节核心）**：`[diag] commit: pages=3208 host_backed=3003 sel_us=99`——span 3208 页（205K token）时 **94% 页在 host**。CODE 源码定位：**demote-other**（context.cpp:2050-2105）运行期回收——为腾 device 页给当前请求，对非保护集页 drop_device_replica（内容留 host）；与 adopt（pressure.cpp:370-414 放置期决策）是两条完全不同路径。[EVIDENCE] context.cpp:2063-2068。
+
+**中速带发现**：span 2739-3015、resident 869-1145、hidden 1870 → decode 65-72 tok/s + host 144%——span↑→resident↓→decode↓+host↑ 梯度。机理=attention 读 host KV（PCIe），三段 CPU 簿记（μs 级）不含此成本；CODE 提议 ensure_sequence_kv_mapped 加 restore-step 打印（fetch_us）为下一测量点。
+
+**超池两形态实测齐备**：①cache 命中+restored（restored=238-1085）=中速带降级（本轮，165K-205K 正常完成）②cache miss+output 顶满=放置失败 429（上午 req#22）。
+
+**冷机假说降级**：上午慢态 host% 仅 100.7-103.2%，本轮中速带 host 144.8% 反而快 20 倍——host 占比不解释差异；「冷机调度竞争」降级为待验变量（判据：同件同参数不同开机时长对照三次）。[EVIDENCE] test_planner_prints.log req#6 段 throughput 行。
+
+**KVMem 预算截断首现**：n_blocks=3104>budget_blocks=2048→kept=2048/skip=1056（budget 131072 token）。
+
+**DSH 行为全谱（harness 层，非 S1）**：三次 85% 大压缩（223K→76.6K，TTFT 4m11-4m18s）+顶满后局部压缩锯齿（108K 稳态）+write 顶满截断×2（malformed_tool_call）+磁盘损坏自主修复（24K write+小步 edit）+**204.9K 会话崩溃重置**（重播旧思考+欢迎语+默认目录）——DSH 稳定边界 ~205K（与上次 PI_AI_ERROR 207K 合并：压缩四轮三成一败）。
+
+**编译**：1001F3C14A520624（decode.cpp +13/context.cpp +21/-3，第一次 exe 锁失败→停服重编，BUILD-EXIT=0 21:27）。
+
+**待续**：restore-step 打印（fetch_us，CODE 已提案待批）；冷机对照实验（同件同 prompt 开机时长变量）；三批打印 commit 攒批（resource_manager.h/decode.cpp/context.cpp 三文件，令牌）。

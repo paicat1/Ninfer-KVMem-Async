@@ -247,11 +247,21 @@ ProgramImpl::reserve_materialization(AdmissionCandidate&& plan, PreparedPromptDa
              request_plan.selected_checkpoint->ordinal != 0)) {
             throw std::logic_error("planned shared-prefix checkpoint is unavailable");
         }
-        if (is_rewrite_checkpoint_restore(request_plan.reuse) &&
-            (!source_state->rewrite_checkpoint.valid ||
-             source_state->rewrite_checkpoint.frontier != request_plan.reuse_base ||
-             request_plan.reuse != restore_path(source_state->rewrite_checkpoint.kind))) {
-            throw std::logic_error("planned rewrite checkpoint is unavailable");
+        if (is_rewrite_checkpoint_restore(request_plan.reuse)) {
+            const std::uint32_t page     = static_cast<std::uint32_t>(kPagedKVPageSize);
+            const std::uint32_t frontier = source_state->rewrite_checkpoint.frontier;
+            // LOCAL FIX (2026-12-02, 用户批 A-prime 第二消费者): plan-time clamp 把 reuse_base
+            // 压到页底、checkpoint frontier 不动；这里的原检查与 pressure.cpp:2613 同构，
+            // 按同一"clamp 唯一形状"豁免：整页对齐且恰为 floor(frontier/page)*page，
+            // frontier 本身非页对齐。其余任何不等仍抛。
+            const bool plan_clamped = request_plan.reuse_base != frontier &&
+                                      request_plan.reuse_base % page == 0 && frontier % page != 0 &&
+                                      request_plan.reuse_base == (frontier / page) * page;
+            if (!source_state->rewrite_checkpoint.valid ||
+                (request_plan.reuse_base != frontier && !plan_clamped) ||
+                request_plan.reuse != restore_path(source_state->rewrite_checkpoint.kind)) {
+                throw std::logic_error("planned rewrite checkpoint is unavailable");
+            }
         }
         if (request_plan.reuse == ReusePath::PrivateLongAnchor &&
             (!request_plan.selected_checkpoint ||

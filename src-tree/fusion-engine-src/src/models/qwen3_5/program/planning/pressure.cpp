@@ -2422,20 +2422,24 @@ void ProgramImpl::release_seal_window() noexcept {
 runtime::PreflightStatus
 ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
                                         const PreparedPromptData& prompt) const {
+    const auto reval_reject = [](int site) {
+        std::fprintf(stderr, "[diag] reval-reject: S%d\n", site);
+        return runtime::PreflightStatus::StalePolicyState;
+    };
     if (plan.impl_ == nullptr) { return runtime::PreflightStatus::InvariantFailure; }
     if (has_context_transaction() || pending_transaction_ || has_unsettled_state_fork()) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(1);
     }
 
     const AdmissionCandidateImpl& details = *plan.impl_;
     if (details.blocked_host_allocation_bytes != 0) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(2);
     }
     const std::optional<MaterializationSourceProtection> protection =
         materialization_source_protection(details);
-    if (!protection) { return runtime::PreflightStatus::StalePolicyState; }
+    if (!protection) { return reval_reject(3); }
     if (!physical_peak_fits(details.demand.physical_peak_additional)) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(4);
     }
     const std::size_t victim_count        = details.pressure_options.size();
     const std::size_t shared_victim_count = details.shared_pressure_options.size();
@@ -2455,7 +2459,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
     if (details.destination_epoch != lane_epochs[lane] ||
         requests[lane].lifecycle != Lifecycle::Empty ||
         active_continuations[lane] < continuation_capacity) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(5);
     }
 
     const SequenceState* source_state = nullptr;
@@ -2463,7 +2467,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
         if (details.source_index >= continuation_capacity ||
             continuation_slots[details.source_index].role != ContinuationSlotRole::Catalogued ||
             continuation_slots[details.source_index].generation != details.source_generation) {
-            return runtime::PreflightStatus::StalePolicyState;
+            return reval_reject(6);
         }
         source_state = &continuation_states[details.source_index];
     }
@@ -2474,7 +2478,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
                 SharedPrefixSlotRole::Catalogued ||
             shared_prefix_slots[details.shared_source_index].generation !=
                 details.shared_source_generation) {
-            return runtime::PreflightStatus::StalePolicyState;
+            return reval_reject(7);
         }
         shared_state = &shared_prefix_states[details.shared_source_index];
     }
@@ -2484,7 +2488,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
         if (index >= continuation_capacity ||
             continuation_slots[index].role != ContinuationSlotRole::Catalogued ||
             continuation_slots[index].generation != generation) {
-            return runtime::PreflightStatus::StalePolicyState;
+            return reval_reject(8);
         }
         bool matches = false;
         if (details.pressure_options[victim].evicts_continuation) {
@@ -2494,7 +2498,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
             matches = pressure_decision_valid(continuation_states[index],
                                               details.pressure_options[victim], &*protection);
         }
-        if (!matches) { return runtime::PreflightStatus::StalePolicyState; }
+        if (!matches) { return reval_reject(9); }
         if (details.has_source && index == details.source_index &&
             generation == details.source_generation) {
             return runtime::PreflightStatus::InvariantFailure;
@@ -2518,7 +2522,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
         if (index >= shared_prefix_capacity ||
             shared_prefix_slots[index].role != SharedPrefixSlotRole::Catalogued ||
             shared_prefix_slots[index].generation != generation) {
-            return runtime::PreflightStatus::StalePolicyState;
+            return reval_reject(10);
         }
         bool matches = false;
         if (details.shared_pressure_options[victim].evicts_continuation) {
@@ -2531,7 +2535,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
         if ((details.has_shared_source && index == details.shared_source_index &&
              generation == details.shared_source_generation) ||
             shared_prefix_states[index].active_references != 0 || !matches) {
-            return runtime::PreflightStatus::StalePolicyState;
+            return reval_reject(11);
         }
         for (std::size_t prior = 0; prior < victim; ++prior) {
             if (details.shared_pressure_indices[prior] == index &&
@@ -2578,7 +2582,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
     const std::optional<detail::PressureTargetProjection> projected_pressure =
         evaluate_pressure_target(&*protection, projected_private_owners, details.pressure_options,
                                  projected_shared_owners, details.shared_pressure_options, nullptr);
-    if (!projected_pressure) { return runtime::PreflightStatus::StalePolicyState; }
+    if (!projected_pressure) { return reval_reject(12); }
 
     const std::uint32_t prompt_tokens = static_cast<std::uint32_t>(prompt.token_ids.size());
     if (prompt_tokens != details.summary.prompt_tokens ||
@@ -2590,33 +2594,43 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
     if (source_state != nullptr &&
         !qwen3_5::detail::prefix_matches(prompt, source_state->ledger,
                                          source_state->prefix_identity, details.reuse_base)) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(13);
     }
     if (shared_state != nullptr &&
         (!shared_state->identity || shared_state->identity->prefix_identity() == nullptr ||
          !qwen3_5::detail::prefix_matches(prompt, shared_state->identity->ledger(),
                                           *shared_state->identity->prefix_identity(),
                                           details.reuse_base))) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(14);
     }
     if (details.reuse == ReusePath::SharedStablePrefix &&
         (!details.selected_checkpoint ||
          details.selected_checkpoint->kind != runtime::CheckpointKind::SharedStablePrefix ||
          details.selected_checkpoint->frontier != shared_state->frontier ||
          details.selected_checkpoint->ordinal != 0)) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(15);
     }
-    if (is_rewrite_checkpoint_restore(details.reuse) &&
-        (!source_state->rewrite_checkpoint.valid ||
-         source_state->rewrite_checkpoint.frontier != details.reuse_base ||
-         details.reuse != restore_path(source_state->rewrite_checkpoint.kind))) {
-        return runtime::PreflightStatus::StalePolicyState;
+    if (is_rewrite_checkpoint_restore(details.reuse)) {
+        const std::uint32_t page     = static_cast<std::uint32_t>(kPagedKVPageSize);
+        const std::uint32_t frontier = source_state->rewrite_checkpoint.frontier;
+        // LOCAL FIX (2026-12-02, 用户批 A-prime): plan-time clamp 把 reuse_base 压到页底，
+        // 而 checkpoint 的 frontier 保持原值。clamp 的产物有唯一形状：整页对齐且恰为
+        // floor(frontier/page)*page，且 frontier 本身非页对齐。只放行这一种形状；真漂移
+        // （同页内 <page 的变动）无法用现有字段区分，由后续字段版收口。
+        const bool plan_clamped = details.reuse_base != frontier &&
+                                  details.reuse_base % page == 0 && frontier % page != 0 &&
+                                  details.reuse_base == (frontier / page) * page;
+        if (!source_state->rewrite_checkpoint.valid ||
+            (details.reuse_base != frontier && !plan_clamped) ||
+            details.reuse != restore_path(source_state->rewrite_checkpoint.kind)) {
+            return reval_reject(16);
+        }
     }
     if (details.rewrite_disposition == RewriteCheckpointDisposition::RetainExisting &&
         (!prompt.identity.rewrite_checkpoint || source_state == nullptr ||
          !can_retain_rewrite_checkpoint(prompt, *prompt.identity.rewrite_checkpoint, *source_state,
                                         details.reuse, details.reuse_base))) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(17);
     }
     if (source_state != nullptr &&
         details.source_mode == runtime::PrivateSourceMode::ConsumeToActive) {
@@ -2631,7 +2645,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
         if (details.state_fork_required != projected_fork ||
             details.text_prefix_fork_required != projected_text_fork ||
             details.backend_prefix_fork_required != projected_backend_fork) {
-            return runtime::PreflightStatus::StalePolicyState;
+            return reval_reject(18);
         }
     }
     if (details.reuse == ReusePath::PrivateLongAnchor &&
@@ -2643,7 +2657,7 @@ ProgramImpl::revalidate_materialization(const AdmissionCandidate& plan,
                                  anchor.ordinal == details.selected_checkpoint->ordinal &&
                                  state_store->valid(anchor.state);
                       }))) {
-        return runtime::PreflightStatus::StalePolicyState;
+        return reval_reject(19);
     }
     return runtime::PreflightStatus::Ready;
 }

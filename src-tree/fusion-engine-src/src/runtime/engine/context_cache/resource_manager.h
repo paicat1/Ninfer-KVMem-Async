@@ -2738,6 +2738,7 @@ private:
             return std::nullopt;
         }
         if (selected_candidate == candidate_inputs.end()) {
+            std::fprintf(stderr, "[diag] planner: exit=6 reason=candidate-mismatch\n");
             return std::nullopt;
         }
 

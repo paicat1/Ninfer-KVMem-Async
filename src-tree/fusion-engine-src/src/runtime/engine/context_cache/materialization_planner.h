@@ -243,7 +243,10 @@ public:
                 std::optional<ResourcePlan> sealed = program.seal_identity(
                     *selected.candidate, prompt,
                     FinalScheduleIntent{.shared_capture_frontiers = shared_frontiers});
-                if (!sealed) { return std::nullopt; }
+                if (!sealed) {
+                    std::fprintf(stderr, "[diag] planner: exit=1 reason=select-fast-unsealed\n");
+                    return std::nullopt;
+                }
                 trace("[mat-debug] SELECT-FAST cand=%u now=%llu fut=%llu total=%llu "
                       "prefill_tok=%llu reused_tok=%u stop=%s\n",
                       identity_best->candidate_index,
@@ -427,6 +430,8 @@ public:
                                                           rung->demote_kept);
                 assessed = session.assess(escape);
             } else {
+                std::fprintf(stderr,
+                             "[diag] planner: exit=2 reason=ladder-exhausted-fallback\n");
                 escape   = session.root_maximal_target(candidates[root_candidate_index].id);
                 assessed = session.assess(escape);
             }
@@ -446,7 +451,13 @@ public:
                 goal = logical_goal(assessment.candidate, assessment.source_mode,
                                     assessment.owner_outcomes);
             }
-            if (!goal) { return std::nullopt; }
+            if (!goal) {
+                const int goal_attempted =
+                    assessment.physical_status == MaterializationPhysicalStatus::Feasible ? 1 : 0;
+                std::fprintf(stderr, "[diag] planner: exit=3 reason=no-goal phy=%d attempted=%d\n",
+                             static_cast<int>(assessment.physical_status), goal_attempted);
+                return std::nullopt;
+            }
             const FoldedCost cost =
                 fold_assessment(candidates[root_candidate_index], assessment, pressure.owner_policy,
                                 pressure.checkpoint_policy, machine_cost);
@@ -749,6 +760,11 @@ public:
                             const std::uint32_t arena_before = session.optional_targets_remaining();
                             const std::optional<LadderRung> rescue_rung =
                                 find_ladder_rung(rescue_id);
+                            std::fprintf(stderr,
+                                         "[diag] planner: probe-rescue cand=%u rung=%d "
+                                         "fallback=%s\n",
+                                         static_cast<unsigned>(candidate), rescue_rung ? 1 : 0,
+                                         rescue_rung ? "recency" : "maximal");
                             const auto rescue =
                                 rescue_rung ? session.recency_maximal_target(
                                                   rescue_id, rescue_rung->sacrifice,
@@ -1003,7 +1019,11 @@ public:
             // now and is re-planned on a later scheduling pass, exactly like any other admission
             // that does not fit yet. Throwing here escaped to the worker loop and failed every
             // request (private-checkpoint-pressure scenario).
-            if (!sealed) { return std::nullopt; }
+            if (!sealed) {
+                std::fprintf(stderr,
+                             "[diag] planner: exit=5 reason=clear-all-unsealed transient=1\n");
+                return std::nullopt;
+            }
             incumbent.root_maximal = true;
         }
         // The seal (and any fallback) is committed; release the claim so a concurrent

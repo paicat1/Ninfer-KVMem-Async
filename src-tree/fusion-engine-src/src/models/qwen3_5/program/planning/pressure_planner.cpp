@@ -1511,17 +1511,40 @@ std::optional<PressurePlanningSessionImpl::AdmissionCandidate>
 PressurePlanningSessionImpl::seal(qwen3_5::AssessedPressureTarget&& assessed,
                                   const PreparedPromptData& prompt,
                                   runtime::FinalScheduleIntent intent) {
+    std::fprintf(stderr, "[diag] seal-enter\n");
     if (assessed.session_ != this || assessed.session_generation_ != generation || scratch_live ||
         assessed.target_index_ >= targets.size() || !assessed.executable_ ||
         assessed.capture_executable_ ||
         assessed.assessment_.physical_status != runtime::MaterializationPhysicalStatus::Feasible) {
         throw std::logic_error("pressure assessment is not sealable as materialization");
     }
+    {
+        const auto& ow = assessed.assessment_.owner_outcomes;
+        std::uint32_t retained = 0, evicted = 0, checkpoints = 0;
+        for (const auto& o : ow) {
+            switch (o.disposition) {
+                case runtime::VictimDisposition::Retained: ++retained; break;
+                case runtime::VictimDisposition::Evicted: ++evicted; break;
+                default: ++evicted; break;
+            }
+            checkpoints += o.dropped_checkpoints;
+        }
+        std::fprintf(stderr,
+                     "[diag] seal-input: owners=%zu retained=%u evicted=%u ckpt_dropped=%u\n",
+                     ow.size(), retained, evicted, checkpoints);
+    }
     std::optional<AdmissionCandidate> sealed = std::move(assessed.executable_);
     assessed.reset();
     program->select_shared_captures(*sealed, prompt, intent.shared_capture_frontiers);
-    if (sealed->impl_->blocked_host_allocation_bytes != 0 ||
-        program->revalidate_materialization(*sealed, prompt) != runtime::PreflightStatus::Ready) {
+    const bool seal_blocked = sealed->impl_->blocked_host_allocation_bytes != 0;
+    const runtime::PreflightStatus seal_reval =
+        seal_blocked ? runtime::PreflightStatus::Ready
+                     : program->revalidate_materialization(*sealed, prompt);
+    if (seal_blocked || seal_reval != runtime::PreflightStatus::Ready) {
+        std::fprintf(stderr, "[diag] seal: fail reason=%s bytes=%llu status=%d\n",
+                     seal_blocked ? "blocked-host" : "revalidate",
+                     static_cast<unsigned long long>(sealed->impl_->blocked_host_allocation_bytes),
+                     static_cast<int>(seal_reval));
         return std::nullopt;
     }
     return sealed;

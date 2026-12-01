@@ -3305,14 +3305,32 @@ void ProgramImpl::commit_sequence_kv(SequenceState& sequence, std::uint32_t main
             text_kv_addresses->logical_page_capacity()) {
         const bool has_backend =
             backend_tokens != 0 && sequence.kv->backend && backend_kv_addresses && backend_kv_pages;
-        install_resident_selection(decoder ? &decoder->text_kv : nullptr,
-                                   proto_pages_for_tokens(main_tokens), *text_kv_addresses,
-                                   *text_kv_pages, sequence.kv->text, "text", "commit");
+        const std::uint32_t sel_pages = proto_pages_for_tokens(main_tokens);
+        const auto sel_t0             = std::chrono::steady_clock::now();
+        install_resident_selection(decoder ? &decoder->text_kv : nullptr, sel_pages,
+                                   *text_kv_addresses, *text_kv_pages, sequence.kv->text, "text",
+                                   "commit");
         if (has_backend) {
             install_resident_selection(backend_kv_cache(), proto_pages_for_tokens(backend_tokens),
                                        *backend_kv_addresses, *backend_kv_pages,
                                        *sequence.kv->backend, "backend", "commit");
         }
+        const auto sel_t1 = std::chrono::steady_clock::now();
+        std::uint32_t sel_host_backed = 0;
+        {
+            const std::uint32_t sel_limit =
+                std::min(sel_pages, text_kv_addresses->mapped_pages(sequence.kv->text));
+            for (std::uint32_t sel_page = 0; sel_page < sel_limit; ++sel_page) {
+                const LogicalKVPageHandle sel_handle =
+                    text_kv_addresses->logical_page(sequence.kv->text, sel_page);
+                if (!text_kv_pages->device_resident(sel_handle)) { ++sel_host_backed; }
+            }
+        }
+        std::fprintf(stderr, "[diag] commit: pages=%u host_backed=%u sel_us=%llu\n", sel_pages,
+                     sel_host_backed,
+                     static_cast<unsigned long long>(
+                         std::chrono::duration_cast<std::chrono::microseconds>(sel_t1 - sel_t0)
+                             .count()));
     }
 
     if (hybrid_) { hybrid_publish_blocks(sequence); }

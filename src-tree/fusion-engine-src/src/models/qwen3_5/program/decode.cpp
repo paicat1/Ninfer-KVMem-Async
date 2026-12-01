@@ -719,7 +719,14 @@ ProgramImpl::decode_ordinary_batch(std::span<const std::uint32_t> lanes,
             const TokenId token        = ordinary_host_egress->sampled_tokens[row];
             validate_licensed_tokens(std::span<const TokenId>(&token, 1));
             sequence.text_kv_valid = base_E + 1;
+            const auto commit_t0 = std::chrono::steady_clock::now();
             commit_sequence_kv(sequence, sequence.text_kv_valid, 0);
+            const auto commit_t1 = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "[diag] decode-step: commit_us=%llu\n",
+                         static_cast<unsigned long long>(
+                             std::chrono::duration_cast<std::chrono::microseconds>(commit_t1 -
+                                                                                   commit_t0)
+                                 .count()));
             sequence.tail_hidden_valid = true;
             sequence.ledger.push_back(token);
             sequence.prefix_identity.append_generated(1, sequence.rope_delta);
@@ -1338,7 +1345,13 @@ runtime::ExecutionTiming ProgramImpl::resolve_non_speculative_pending(
     } else if (request.pending.kind == PendingKind::Ordinary) {
         settle_state_fork(sequence);
     }
+    const auto trim_t0 = std::chrono::steady_clock::now();
     trim_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
+    const auto trim_t1 = std::chrono::steady_clock::now();
+    std::fprintf(stderr, "[diag] decode-step: trim_us=%llu\n",
+                 static_cast<unsigned long long>(
+                     std::chrono::duration_cast<std::chrono::microseconds>(trim_t1 - trim_t0)
+                         .count()));
     if (terminal) { sequence.mtp_draft_count = 0; }
     request.lifecycle = terminal ? Lifecycle::Finishable : Lifecycle::Active;
     request.pending   = {};

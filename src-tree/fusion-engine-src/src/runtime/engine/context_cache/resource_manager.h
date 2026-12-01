@@ -505,7 +505,11 @@ public:
         std::optional<Choice> selected =
             plan_materialization(program, prompt, base, *destination, candidates, publication_order,
                                  planning_started, provisional_demand, allowance);
-        if (!selected) { return {.readiness = Readiness::TemporarilyBlocked}; }
+        if (!selected) {
+            // LOCAL DIAG (2026-12-01, W2 第四出口): planner produced no placement.
+            std::fprintf(stderr, "[diag] placement: blocked=planner-empty\n");
+            return {.readiness = Readiness::TemporarilyBlocked};
+        }
         return {
             .readiness = selected->needs_transfer() ? Readiness::NeedsTransfer : Readiness::Ready,
             .choice    = std::move(selected),
@@ -2718,7 +2722,22 @@ private:
                                        return input.id == planned->candidate;
                                    })
                     : candidate_inputs.end();
-        if (!planned || !planned->plan || selected_candidate == candidate_inputs.end()) {
+        if (!planned) {
+            // LOCAL DIAG (2026-12-01, W2): planner returned nothing at all.
+            std::fprintf(stderr, "[diag] planner: fail cand=%zu result=empty\n",
+                         candidate_inputs.size());
+            return std::nullopt;
+        }
+        if (!planned->plan) {
+            // LOCAL DIAG (2026-12-01, W2): planner returned a result without a plan.
+            std::fprintf(stderr,
+                         "[diag] planner: fail cand=%zu result=has plan=0 stop_reason=%d "
+                         "budget_exhausted=%d\n",
+                         candidate_inputs.size(), static_cast<int>(planned->diagnostics.stop_reason),
+                         planned->diagnostics.budget_exhausted ? 1 : 0);
+            return std::nullopt;
+        }
+        if (selected_candidate == candidate_inputs.end()) {
             return std::nullopt;
         }
 

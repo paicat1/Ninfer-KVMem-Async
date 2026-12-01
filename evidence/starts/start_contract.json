@@ -1,6 +1,6 @@
 {
   "_note": "起服契约（唯一参照）。任何起服必须与本表逐项一致；任何不同项必须给 -DiffReason，否则 start_guard 拒绝起服。改本表 = 改契约，须用户批准。",
-  "_updated": "2026-11-29",
+  "_updated": "2026-12-01",
   "_source": "对齐 ninfer_launcher.py KV_ENV(L400-435) + 18:19/18:29 实跑 CMD/ENV",
   "env": {
     "NINFER_KV_WINDOW": "122880",
@@ -43,5 +43,11 @@
     "--top-p": "0.9",
     "--top-k": "20"
   },
-  "flags": ["--vision", "--wddm-budget-arithmetic-only", "--recover-invariant-failures"]
+  "flags": [
+    "--vision",
+    "--wddm-budget-arithmetic-only",
+    "--recover-invariant-failures"
+  ],
+  "exe": "build-out\\build-1208b\\apps\\infer-serve.exe",
+  "_exe_note": "2026-12-01 用户批准：主力构建目录 1208a->1208b（旧目录 DLL 被在役引擎锁定，header_guard 无法清目录）。"
 }

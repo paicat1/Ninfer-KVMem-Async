@@ -8817,3 +8817,23 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 2. `avformat-63.dll` 构建期拷贝步骤被占用失败（exe 链接正常），DLL 版本未逐一核对。
 3. 三份历史 exe 映像（`.run27892/.run21024/.run4236`，约 2.1 GB）待删除门处理。
 4. 深池慢态（170K→191K 段 decode 两位数）“context cache exhausted: an idle Engine found no placement” 双会话 KV 耗尽，待立项。
+
+## §259 改码批：四条诊断打印 + 编译换目录（2026-12-01 00:37–01:3x，S1 战役 W2 后续）
+
+**背景**：S1 攻关（changes\s1-slowstate-429\）W1/W2 双向收敛后，placement 判定链存在三个未证点（抛点归属、①/③ 分支区分、双源谁陈旧），全卡在观测缺口。用户批改码批「如果收敛，同意执行」。
+
+**改动（5 文件 +22/-2，零语义，纯诊断打印；context.cpp 与 f79678e9 一致跳过）**：
+- a) \serve\generation_service.cpp\：Overloaded 分支补 \[diag] http429: %s\（error.message 入日志——此前只打 code，四处抛点无法区分）。
+- b) \esource_manager.h:282-287\：inspect 三早退点各打 \[diag] placement: blocked=<transaction|no-lane|infeasible>\。
+- c) 三源一致性：\equest_plan.cpp:967\（读 plan->reuse_base）、\pressure.cpp:559\（读 admission.reuse_base）、\context.cpp:869\（定义处）各打 \[diag] cow-src: site base addr\——审计 partial_tail_cow_required 双源（plan 回写值 vs admission 固化值）。
+- d) \ngine_core.h:1943\ 抛点前 \[diag] admit: active=%u pending_tx=%d\。
+
+**机制发现（W2 收敛链）**：\partial_tail_cow_required\ 调用点共 5 处（request_plan:967/970、pressure:559/576、context:869），双源=\plan->reuse_base\（fix③ 回写）vs \dmission.reuse_base\（admission 期固化=pre-clamp）——与 W1 第二层问题（admission 固化晚于回写）同构；fix③ 注释声明 \"keeps every consumer on one value\" 未覆盖 pressure 层。req#25 done 时尾页宿主化（L65146 resident=0 current=1）→req#26 继承→clamp 触发；clamp 后 cow 振荡（L62093-62101 双值交替，req#24 振荡收敛通过、req#26 单值 18ms 即 429）。
+
+**编译卡点与修复**：两次构建 exit=10——header_guard.ps1:16 删 build-1208a 时 \vcodec-63.dll\ PermissionDenied（**在役引擎 pid 21096 锁定**，与 §258 挂账 2 的 avformat 拷贝失败同根）。修复=\BUILD\ 环境变量指向新目录 build-1208b 冷编（脚本原生支持），旧目录留给在役引擎，停服后统一清理（攒批）。
+
+**证据**：[EVIDENCE] logs\spawn_tee_20261201_004157_four_prints.log（Remove-Item PermissionDenied）；safety_backups\*pre_20261130_four_prints.*（5 份备份 00:37:49）；git -C engine-src diff --stat（5 files +22/-2）。
+
+**待续**：build-1208b 冷编结果（BUILD-EXIT/新 sha16）待回执；起服验证待用户；commit 攒批等令牌；改码批实施后的 S1 观测数据（新 429/振荡/cow-src 三源值）待 DSH 会话实测。
+
+**§259 补记（2026-12-01 02:0x）**：build-1208b 冷编成功——BUILD-EXIT=0（01:52:34），新 exe sha16=B228FBBF261617F7（691,408,896B，ARCH-GATE sm_120a=384 OK），四条打印二进制检索全 True。失败链：DLL 锁（exit 10）→换目录；request_plan.cpp(968) C2440（unique_ptr 误 cast）→plan.get() 修复；冷编 41 分钟。[EVIDENCE] build_engine.log 尾（BUILD-EXIT=0+ARCH-GATE OK）；TELE 独立 Get-FileHash+ASCII 检索。起服契约 -Exe 仍指 build-1208a（新路径起服需用户定改契约或 -DiffReason）；commit 攒批等令牌。

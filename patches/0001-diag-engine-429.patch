@@ -1,0 +1,116 @@
+From 00db30deaa31de25afa6e7a4ca7f72e7411807c1 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Tue, 1 Dec 2026 07:54:05 +0800
+Subject: [PATCH] =?UTF-8?q?diag(engine):=20429=20=E6=8A=9B=E7=82=B9?=
+ =?UTF-8?q?=E4=B8=8E=E6=94=BE=E7=BD=AE=E5=88=A4=E5=AE=9A=E8=A1=A5=E4=B8=89?=
+ =?UTF-8?q?=E6=BA=90=E8=A7=82=E6=B5=8B=E6=89=93=E5=8D=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 429 分支输出底层 message，区分 queue/terminal/idle/capacity 四个抛点。
+- inspect 三早退点、cow-src 双源、admit 前后状态各加一行诊断。
+- 纯打印，零语义变化；context.cpp 逐页调用不插桩。
+---
+ .../src/models/qwen3_5/program/planning/pressure.cpp   |  3 +++
+ .../models/qwen3_5/program/planning/request_plan.cpp   |  3 +++
+ .../runtime/engine/context_cache/resource_manager.h    | 10 ++++++++--
+ .../fusion-engine-src/src/runtime/engine/engine_core.h |  4 ++++
+ .../fusion-engine-src/src/serve/generation_service.cpp |  4 ++++
+ 5 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure.cpp
+index 2d80a6b..88679ec 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure.cpp
+@@ -555,6 +555,9 @@ ProgramImpl::materialization_source_protection(const ResourceCandidateState& adm
+         return std::nullopt;
+     }
+     if (protection.consumed_private_source) {
++        // LOCAL DIAG (2026-11-30, W2): cow source B = admission snapshot (pre-clamp value).
++        std::fprintf(stderr, "[diag] cow-src: site=B base=%u addr=%p\n", admission.reuse_base,
++                     static_cast<const void*>(&admission));
+         protection.text_prefix_fork_required =
+             partial_tail_cow_required(*text_kv_addresses, kv->text, admission.reuse_base);
+     }
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/request_plan.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/request_plan.cpp
+index 2c3ae4a..b299a4b 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/request_plan.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/request_plan.cpp
+@@ -963,6 +963,9 @@ std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
+             plan->text_prefix_fork_required    = true;
+             plan->backend_prefix_fork_required = source_kv->backend && backend_frontier != 0;
+         } else if (source != nullptr) {
++            // LOCAL DIAG (2026-11-30, W2): cow source A = plan layer (fix③ wrote this value).
++            std::fprintf(stderr, "[diag] cow-src: site=A base=%u addr=%p\n", plan->reuse_base,
++                         static_cast<const void*>(plan.get()));
+             plan->text_prefix_fork_required =
+                 partial_tail_cow_required(*text_kv_addresses, source_kv->text, plan->reuse_base);
+             plan->backend_prefix_fork_required =
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
+index d95e8ad..7687f9a 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/resource_manager.h
+@@ -281,12 +281,15 @@ public:
+                                      PlanningAllowance allowance = {}) {
+         if (!std::holds_alternative<std::monostate>(transaction_) ||
+             program.has_context_transaction()) {
++            // LOCAL DIAG (2026-11-30, W2): name the branch that blocks admission.
++            std::fprintf(stderr, "[diag] placement: blocked=transaction\n");
+             return {.readiness = Readiness::TemporarilyBlocked};
+         }
+         if (publication_order == 0) {
+             throw std::invalid_argument("request publication order is zero");
+         }
+         if (!program.isolated_request_feasible(base)) {
++            std::fprintf(stderr, "[diag] placement: blocked=infeasible\n");
+             return {.readiness = Readiness::PermanentlyInfeasible};
+         }
+         std::optional<LaneId> destination;
+@@ -296,8 +299,11 @@ public:
+                 break;
+             }
+         }
+-        if (!destination) { return {.readiness = Readiness::TemporarilyBlocked}; }
+-
++        if (!destination) {
++            // LOCAL DIAG (2026-11-30, W2): every lane busy.
++            std::fprintf(stderr, "[diag] placement: blocked=no-lane\n");
++            return {.readiness = Readiness::TemporarilyBlocked};
++        }
+         const typename Planner::Clock::time_point planning_started = Planner::Clock::now();
+         // NINFER_MAT_DEBUG traces how each catalogued checkpoint was or was not turned into a
+         // private candidate, on stderr.
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h b/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
+index 8953cb5..5e5f0f1 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
+@@ -1936,6 +1936,10 @@ private:
+             if (active.size == 0) {
+                 // No active lane will release anything, so the head cannot wait its way in. Fail
+                 // only this request: a throw would stop the worker and refuse every later request.
++                // LOCAL DIAG (2026-11-30, W2): record the state that turned a wait into a 429.
++                std::fprintf(stderr, "[diag] admit: active=%u pending_tx=%d\n",
++                             static_cast<unsigned>(active.size),
++                             instance_.program->has_context_transaction() ? 1 : 0);
+                 ++cumulative_stats_.context_cache_exhausted_requests;
+                 consecutive_context_cache_exhaustions_.fetch_add(1, std::memory_order_relaxed);
+                 (void)remove_pending_error(
+diff --git a/src-tree/fusion-engine-src/src/serve/generation_service.cpp b/src-tree/fusion-engine-src/src/serve/generation_service.cpp
+index 9a48ca2..75995ca 100644
+--- a/src-tree/fusion-engine-src/src/serve/generation_service.cpp
++++ b/src-tree/fusion-engine-src/src/serve/generation_service.cpp
+@@ -69,6 +69,10 @@ ApiError request_error_to_api_error(const ninfer::RequestError& exception) {
+         error.status = 429;
+         error.type   = "rate_limit_error";
+         error.code   = "server_overloaded";
++        // LOCAL DIAG (2026-11-30, W2): the request log prints only the code, so the four
++        // Overloaded sources (queue full / materialization terminal / idle no-placement /
++        // capacity recovery) cannot be told apart. Emit the underlying message here.
++        std::fprintf(stderr, "[diag] http429: %s\n", error.message.c_str());
+         break;
+     case ninfer::RequestErrorKind::QueueTimeout:
+         error.param.clear();
+-- 
+2.55.0.windows.4
+

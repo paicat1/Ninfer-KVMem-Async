@@ -8837,3 +8837,4 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 **待续**：build-1208b 冷编结果（BUILD-EXIT/新 sha16）待回执；起服验证待用户；commit 攒批等令牌；改码批实施后的 S1 观测数据（新 429/振荡/cow-src 三源值）待 DSH 会话实测。
 
 **§259 补记（2026-12-01 02:0x）**：build-1208b 冷编成功——BUILD-EXIT=0（01:52:34），新 exe sha16=B228FBBF261617F7（691,408,896B，ARCH-GATE sm_120a=384 OK），四条打印二进制检索全 True。失败链：DLL 锁（exit 10）→换目录；request_plan.cpp(968) C2440（unique_ptr 误 cast）→plan.get() 修复；冷编 41 分钟。[EVIDENCE] build_engine.log 尾（BUILD-EXIT=0+ARCH-GATE OK）；TELE 独立 Get-FileHash+ASCII 检索。起服契约 -Exe 仍指 build-1208a（新路径起服需用户定改契约或 -DiffReason）；commit 攒批等令牌。
+- 引擎树发布机械化 20261201_080528：line-coder390@00db30d 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

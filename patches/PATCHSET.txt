@@ -81,3 +81,10 @@
   - `0003-feat-kvmem-COW.patch` sha256 `2917e55c9a51d9add3593bc7644bb8af1af405981beeea3847ba0b0d75ee9457`
   - `0004-chore-repo.patch` sha256 `851b83ea0f5a11a2f43b19b28273f9f6c322607fb56f4691da362548ac634ce5`
   - `0005-fix-kvmem.patch` sha256 `e4b86434233d55e8d01d40c1ad7bfa92376ba480bf786b0424ebd6823b898c89`
+
+## 追加（publish_engine 20261201_080528）
+
+- 本节起 patches/*.patch 计数 = 41，PATCHSET_FINGERPRINT = `A18468A0002774BC0C67C2913F13116FE3ED13CC1C48A1D6106F2AE7FCA636FD`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-diag-engine-429.patch` sha256 `ae9492a3983cdf15339f2bf379450311b3efcc16ee6a6cc33387b55b12fcf2b1`

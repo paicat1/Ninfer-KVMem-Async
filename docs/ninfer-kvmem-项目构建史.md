@@ -8861,3 +8861,12 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 
 **待续**：restore-step 打印（fetch_us，CODE 已提案待批）；冷机对照实验（同件同 prompt 开机时长变量）；三批打印 commit 攒批（resource_manager.h/decode.cpp/context.cpp 三文件，令牌）。
 - 引擎树发布机械化 20261202_070943：line-coder390@c0add99 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §261 构建副本清理与件身份标注（2026-12-02）
+
+- **清理**：`_safety_backups` 下 `exe_lineage_*` 中 19 个中间构建副本（约 12.79 GB）已删除；各日期目录保留最新一件，`exe_lineage_20261202` 额外保留在役件与前一件。
+- **依据**：同一日内被后继构建取代的副本按中间件处理；`engine`+`lineage` 为封存正本库，`exe_lineage_*` 为构建自动副本。
+- **身份**：19 件的 sha256 仍完整记录在 21 个 `MANIFEST.txt` 中；件本体不再可复算，引用时以 MANIFEST 记录值为准。
+- **重建规则**：需要重放历史构建时，用对应源码 commit 重建，文件名带 `-rebuilt-<date>` 后缀，不沿用原 sha 标注，避免与原件混淆。
+- **受影响标注**：`4146334`（revalidate 证据轮）、`9735188C`（planner 退出码首轮）、`83FADBD6`（seal 内因轮）三件的日志与 sha 记录保留；如需重跑，按上述 rebuilt 规则标注。
+

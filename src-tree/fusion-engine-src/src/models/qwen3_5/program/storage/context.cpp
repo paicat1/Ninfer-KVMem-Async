@@ -825,10 +825,6 @@ bool ProgramImpl::partial_tail_cow_required(const KVAddressSpaceStore& addresses
                           replica.committed_columns == pages.committed_columns(tail);
     }
     const bool cow = tail_refs > 1 || (!tail_resident && !replica_current);
-    std::fprintf(stderr,
-                 "[diag] tail cow: frontier=%u tail=%u refs=%u resident=%d current=%d cow=%d\n",
-                 frontier, required - 1U, tail_refs, tail_resident ? 1 : 0,
-                 replica_current ? 1 : 0, cow ? 1 : 0);
     return cow;
 }
 
@@ -1734,8 +1730,11 @@ ProgramImpl::restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalK
         // LOCAL FIX (cstep-restore-soft, 2026-11-18): reserved-but-not-materialized pages can
         // drive available_pages() to zero while free_page_runs_ is still non-empty, so BOTH
         // conditions must gate the walk (the old single guard let the underflow below happen).
+        // 2026-12-04 fix: reserved-but-unmaterialized pages drive available_pages() to 0 while the
+        // pool still holds free runs for this reservation. Only break when no reservation is left.
         if (pages.physical_pool().free_runs().empty() ||
-            pages.physical_pool().available_pages() == 0) {
+            (pages.physical_pool().available_pages() == 0 &&
+             pages.physical_pool().reserved_pages() == 0)) {
             break;
         }
         const LogicalKVPageHandle seed_logical = addresses.logical_page(address, page);
@@ -1883,6 +1882,12 @@ std::uint32_t proto_kv_neighbor_pages() {
 // indices. The score is an inverse-document-frequency weighted token overlap, which is what makes
 // a rare match (a variable name, an error string, a code) dominate ordinary function words. Token
 // ids live on the Host in the sequence ledger, so this needs no Device work.
+namespace {
+// 方案 a（2026-12-04）：得分序影子序列。select_retrieval_pages 在升序排序前存一份，
+// restore 用它决定回搬顺序（recency 高分页优先回池）；demote 仍用升序原件，保 binary_search 前提。
+thread_local std::vector<std::uint32_t> g_restore_order;
+}  // namespace
+
 std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceState& sequence,
                                                               std::uint32_t begin,
                                                               std::uint32_t end,
@@ -1934,6 +1939,7 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
                     selected.reserve(ranked.size());
                     for (const auto& entry : ranked) { selected.push_back(entry.second); }
                 }
+                g_restore_order = selected;  // 升序前：得分序
                 std::sort(selected.begin(), selected.end());
                 return selected;
             }
@@ -2329,6 +2335,8 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
                                                    PendingDemoteRing* async_ring,
                                                    std::uint32_t spare_prefix_pages) {
     if (host_kv_extents == nullptr || !addresses.valid(address) || target_free == 0) { return 0; }
+    // 2026-12-04 slot-leak probe: released pages vs pool availability delta (observation only).
+    const std::uint32_t leak_avail_before = pages.physical_pool().available_pages();
     // LOCAL (挂账44): profile helpers are file-level (shared with retire_pending_demote).
     const bool kDemoteProfile = demote_profile_enabled();
     const auto now_ms = [] { return demote_profile_now_ms(); };
@@ -2575,6 +2583,12 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
             std::fprintf(stderr, "[ninfer] demote batch duplicate skipped: %u\n", skip_duplicate);
         }
     }
+    if (demoted != 0) {
+        const std::uint32_t leak_avail_after = pages.physical_pool().available_pages();
+        std::fprintf(stderr, "[diag] slot-leak: released=%u avail_delta=%d target_free=%u\n",
+                     demoted, static_cast<int>(leak_avail_after) - static_cast<int>(leak_avail_before),
+                     target_free);
+    }
     return demoted;
 }
 
@@ -2679,6 +2693,7 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
                                 const KVAddressSpaceHandle& address, const char* which,
                                 const char* site) {
     if (cache == nullptr || span_pages == 0 || !addresses.valid(address)) { return; }
+    static std::atomic<unsigned long long> dump_seq{0};
     const std::size_t words = (static_cast<std::size_t>(span_pages) + 31U) / 32U;
     std::vector<std::uint32_t> bits(words, 0U);
     const std::uint32_t mapped = addresses.mapped_pages(address);
@@ -2703,14 +2718,31 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
             if (page >= mid_lo && page < mid_hi) { ++mid_hidden; }
         }
     }
+    // V0 diag: hidden!=0 only; one file per stream (append); seq per line.
+    if (hidden != 0) {
+        if (const char* mp = std::getenv("NINFER_KVMEM_MASK_DUMP"); mp != nullptr && mp[0] != 0) {
+            const unsigned long long seq = ++dump_seq;
+            const std::string path = std::string(mp) + "." + which + ".hid";
+            if (FILE* fh = std::fopen(path.c_str(), "ab"); fh != nullptr) {
+                std::fprintf(fh, "# which=%s site=%s seq=%llu span=%u resident=%u hidden=%u\n",
+                             which, site, seq, span_pages, resident, hidden);
+                for (std::uint32_t page = 0; page < span_pages; ++page) {
+                    const bool sel = page >= mapped ||
+                                     pages.device_resident(addresses.logical_page(address, page));
+                    if (!sel) { std::fprintf(fh, "%llu %u\n", seq, page); }
+                }
+                std::fclose(fh);
+            }
+        }
+    }
     cache->install_selection(bits);
     // Only a non-zero reading is news: a mask that hides nothing stays silent (no per-step spam).
     if (hidden != 0) {
         std::fprintf(stderr,
-                     "[ninfer] mask hidden: which=%s site=%s span=%u resident=%u hidden=%u "
+                     "[ninfer] mask hidden: which=%s site=%s req=%llu span=%u resident=%u hidden=%u "
                      "first_hidden=%u last_hidden=%u mid_hidden=%u mid_lo=%u mid_hi=%u\n",
-                     which, site, span_pages, resident, hidden, first_hidden, last_hidden,
-                     mid_hidden, mid_lo, mid_hi);
+                     which, site, static_cast<unsigned long long>(dump_seq.load()), span_pages,
+                     resident, hidden, first_hidden, last_hidden, mid_hidden, mid_lo, mid_hi);
     }
 }
 } // namespace
@@ -3217,8 +3249,10 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
     }
     ring_profile_mark(3);
     if (ring) {
+        const std::vector<std::uint32_t>& restore_order =
+            g_restore_order.size() == preferred.size() ? g_restore_order : preferred;
         const std::vector<std::uint32_t> restored = restore_kv_pages_from_host(
-            *text_kv_addresses, *text_kv_pages, sequence.kv->text, preferred);
+            *text_kv_addresses, *text_kv_pages, sequence.kv->text, restore_order);
         ring_profile_mark(4);
         // LOCAL DIAGNOSTIC (ring retrieve): `preferred` vs `restored` separates three different
         // worlds that used to look identical from the outside --

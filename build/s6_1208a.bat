@@ -56,9 +56,11 @@ if not exist "%BUILD%\build.ninja" echo CONFIGURE-MISSING-BUILD-NINJA >> "%LOG%"
 if exist "%BUILD%\build.ninja" echo CONFIGURE-OK >> "%LOG%"
 echo [build] full graph, 20 jobs ... >> "%LOG%"
 cmake --build "%BUILD%" --parallel 20 >> "%LOG%" 2>&1
-echo BUILD-EXIT=%ERRORLEVEL% %DATE% %TIME% >> "%LOG%"
-echo BUILD-EXIT=%ERRORLEVEL%
 set "BUILD_RC=%ERRORLEVEL%"
+echo BUILD-EXIT=%BUILD_RC% %DATE% %TIME% >> "%LOG%"
+echo BUILD-EXIT=%BUILD_RC%
+if not "%BUILD_RC%"=="0" echo BUILD-FAILED rc=%BUILD_RC% skip arch-gate/deploy/archive >> "%LOG%"
+if not "%BUILD_RC%"=="0" exit /b %BUILD_RC%
 REM ---- 2026-10-30 machine gate 1: product arch must be all sm_120a (recipe step 4) ----
 if exist "%BUILD%\apps\ninfer-serve.exe" powershell -NoProfile -ExecutionPolicy Bypass -File "J:\ninfer-kvmem\build\gates_arch_product.ps1" -Exe "%BUILD%\apps\ninfer-serve.exe" -Log "%LOG%"
 if errorlevel 1 exit /b 2

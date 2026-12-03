@@ -306,7 +306,13 @@ void HttpServer::RequestLifecycle::response_failure(const RequestFailure& failur
 }
 
 std::shared_ptr<HttpServer::RequestLifecycle> HttpServer::begin_request(RequestLogContext context) {
-    return std::make_shared<RequestLifecycle>(*this, std::move(context));
+    const std::uint64_t req_id = context.id;
+    std::fprintf(stderr, "[diag] admit-stage: stage=enter req=%llu\n",
+                 static_cast<unsigned long long>(context.id));
+    auto lifecycle = std::make_shared<RequestLifecycle>(*this, std::move(context));
+    std::fprintf(stderr, "[diag] admit-stage: stage=lifecycle req=%llu\n",
+                 static_cast<unsigned long long>(req_id));
+    return lifecycle;
 }
 
 void HttpServer::record_request_start(const RequestLogContext& context) {

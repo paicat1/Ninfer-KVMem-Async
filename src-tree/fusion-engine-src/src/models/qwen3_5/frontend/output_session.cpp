@@ -499,6 +499,17 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
             impl_->preview_grammar->accept(tokens.first(count));
         }
         impl_->preview_ready = true;
+        // LOCAL DIAG (2026-12-02, P2): the五条件校验在 engine_core.h:1252 侧；这里打现场值，
+        // 供离线判定 failed_cond（1=accepted0/超count，2=未完成却!=count，3=完成却非Decode，
+        // 4=split_after越界）。
+        std::fprintf(stderr,
+                     "[diag] out-policy: site=complete count=%u accepted=%u finished=%d cont=%d "
+                     "split=%d\n",
+                     count, count, reason != FinishReason::None ? 1 : 0,
+                     static_cast<int>(continuation),
+                     impl_->preview_execution_split_after
+                         ? static_cast<int>(*impl_->preview_execution_split_after)
+                         : -1);
         return runtime::OutputDecision{
             .accepted_tokens              = count,
             .finish_reason                = reason,

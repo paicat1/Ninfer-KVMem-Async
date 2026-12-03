@@ -97,8 +97,48 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
 
     if (!request.stream) {
         GenerationOutcome outcome;
+        for (int attempt = 0; attempt <= 3; ++attempt) {
         try {
             outcome = service_->run(prepared, nullptr, [&req] { return client_disconnected(req); });
+            break;
+        } catch (const std::logic_error& exception) {
+            if (std::string(exception.what()).find("active KV snapshot") == std::string::npos ||
+                attempt == 3) {
+                throw;
+            }
+            record_request_failure(
+                make_request_log_context(req_id, "anthropic_messages", request.generation, metadata,
+                                         prepared),
+                make_internal_request_failure(
+                    RequestFailurePhase::Generation,
+                    std::string("attempt=") + std::to_string(attempt) + ": " + exception.what()));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000 * (attempt + 1)));
+            try {
+                const ninfer::GenerationObservationOptions retry_observation{
+                    .phase_timings = true, .live_timings = false, .prompt_progress = false};
+                prepared = service_->prepare(
+                    request.generation, GenerationConsumerMode::Aggregate, retry_observation,
+                    [&req] { return client_disconnected(req); });
+            } catch (const ApiException& retry_exception) {
+                const ApiError error = normalize_anthropic_error(retry_exception.error());
+                record_request_failure(
+                    make_request_log_context(req_id, "anthropic_messages", request.generation,
+                                             metadata, prepared),
+                    make_generation_request_failure(error));
+                write_anthropic_error(res, error, request_id);
+                return;
+            } catch (const std::exception& retry_exception) {
+                record_request_failure(
+                    make_request_log_context(req_id, "anthropic_messages", request.generation,
+                                             metadata, prepared),
+                    make_internal_request_failure(RequestFailurePhase::Generation,
+                                                  retry_exception.what()));
+                ApiError error;
+                error.status  = 500;
+                error.message = retry_exception.what();
+                write_anthropic_error(res, error, request_id);
+                return;
+            }
         } catch (const ApiException& exception) {
             const ApiError error = normalize_anthropic_error(exception.error());
             lifecycle->failure(make_generation_request_failure(error));
@@ -112,6 +152,7 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
             error.message = exception.what();
             write_anthropic_error(res, error, request_id);
             return;
+        }
         }
         lifecycle->done(outcome);
         try {

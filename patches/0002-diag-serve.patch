@@ -1,0 +1,35 @@
+From 1f5598f035f3b10cc05061d80c2dc066ceac75e1 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Thu, 3 Dec 2026 20:39:43 +0800
+Subject: [PATCH 2/3] =?UTF-8?q?diag(serve):=20=E8=AF=B7=E6=B1=82=E5=87=86?=
+ =?UTF-8?q?=E5=85=A5=E9=98=B6=E6=AE=B5=E6=89=93=E7=82=B9?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ src-tree/fusion-engine-src/src/serve/http_server.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src-tree/fusion-engine-src/src/serve/http_server.cpp b/src-tree/fusion-engine-src/src/serve/http_server.cpp
+index 8182dc6..5e646c1 100644
+--- a/src-tree/fusion-engine-src/src/serve/http_server.cpp
++++ b/src-tree/fusion-engine-src/src/serve/http_server.cpp
+@@ -306,7 +306,13 @@ void HttpServer::RequestLifecycle::response_failure(const RequestFailure& failur
+ }
+ 
+ std::shared_ptr<HttpServer::RequestLifecycle> HttpServer::begin_request(RequestLogContext context) {
+-    return std::make_shared<RequestLifecycle>(*this, std::move(context));
++    const std::uint64_t req_id = context.id;
++    std::fprintf(stderr, "[diag] admit-stage: stage=enter req=%llu\n",
++                 static_cast<unsigned long long>(context.id));
++    auto lifecycle = std::make_shared<RequestLifecycle>(*this, std::move(context));
++    std::fprintf(stderr, "[diag] admit-stage: stage=lifecycle req=%llu\n",
++                 static_cast<unsigned long long>(req_id));
++    return lifecycle;
+ }
+ 
+ void HttpServer::record_request_start(const RequestLogContext& context) {
+-- 
+2.55.0.windows.4
+

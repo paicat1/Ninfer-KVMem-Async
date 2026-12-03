@@ -1,0 +1,39 @@
+From eaeeab78f9c6a888045fb88a39e3394c76934536 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Thu, 3 Dec 2026 20:39:43 +0800
+Subject: [PATCH 3/3] =?UTF-8?q?diag(serve):=20=E8=BE=93=E5=87=BA=E7=AD=96?=
+ =?UTF-8?q?=E7=95=A5=E4=BA=94=E6=9D=A1=E4=BB=B6=E6=A0=A1=E9=AA=8C=E5=A4=B1?=
+ =?UTF-8?q?=E8=B4=A5=E7=8E=B0=E5=9C=BA=E6=89=93=E5=8D=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../src/models/qwen3_5/frontend/output_session.cpp    | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/frontend/output_session.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/frontend/output_session.cpp
+index 100dcea..9a3ca3d 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/frontend/output_session.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/frontend/output_session.cpp
+@@ -499,6 +499,17 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
+             impl_->preview_grammar->accept(tokens.first(count));
+         }
+         impl_->preview_ready = true;
++        // LOCAL DIAG (2026-12-02, P2): the五条件校验在 engine_core.h:1252 侧；这里打现场值，
++        // 供离线判定 failed_cond（1=accepted0/超count，2=未完成却!=count，3=完成却非Decode，
++        // 4=split_after越界）。
++        std::fprintf(stderr,
++                     "[diag] out-policy: site=complete count=%u accepted=%u finished=%d cont=%d "
++                     "split=%d\n",
++                     count, count, reason != FinishReason::None ? 1 : 0,
++                     static_cast<int>(continuation),
++                     impl_->preview_execution_split_after
++                         ? static_cast<int>(*impl_->preview_execution_split_after)
++                         : -1);
+         return runtime::OutputDecision{
+             .accepted_tokens              = count,
+             .finish_reason                = reason,
+-- 
+2.55.0.windows.4
+

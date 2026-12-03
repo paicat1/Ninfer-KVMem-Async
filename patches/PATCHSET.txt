@@ -97,3 +97,12 @@
   - `0001-diag-engine.patch` sha256 `b5ede9f810086fcf2a0090125b925eeb1d60c7862b667469ed0d6adb9a610f14`
   - `0002-diag-kvmem-429-planner-seal.patch` sha256 `cb194eda18d113bffcb8db754bed1447ffada728e102ce20f265b8e371d3d3bb`
   - `0003-fix-kvmem-revalidate-19.patch` sha256 `d0fe647bad5cda18b2d6d8b3a6bc04ea2d37c06c183873831a580ae78f7c49cf`
+
+## 追加（publish_engine 20261203_204204）
+
+- 本节起 patches/*.patch 计数 = 47，PATCHSET_FINGERPRINT = `F78314991199CB137BDC0020618CAA2A8C21C9282C96FDA0CB0878E2E84A378E`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 3 份：
+  - `0001-fix-serve-KV-admission.patch` sha256 `74b870344cd49bea910396fc689d24c3674b22a5629b98fc27b540f8b6125a94`
+  - `0002-diag-serve.patch` sha256 `9e8c3048aa0f0e983a5b97ff535c1b0ee862fbdf74d5eac69fbe490cdb1d5c33`
+  - `0003-diag-serve.patch` sha256 `82723444475da9d2da84c935bbc8ee79b7269efc4c6c23ef3d6dfc2c02413aa5`

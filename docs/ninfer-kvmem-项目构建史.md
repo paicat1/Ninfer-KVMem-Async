@@ -8855,7 +8855,7 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 
 **KVMem 预算截断首现**：n_blocks=3104>budget_blocks=2048→kept=2048/skip=1056（budget 131072 token）。
 
-**DSH 行为全谱（harness 层，非 S1）**：三次 85% 大压缩（223K→76.6K，TTFT 4m11-4m18s）+顶满后局部压缩锯齿（108K 稳态）+write 顶满截断×2（malformed_tool_call）+磁盘损坏自主修复（24K write+小步 edit）+**204.9K 会话崩溃重置**（重播旧思考+欢迎语+默认目录）——DSH 稳定边界 ~205K（与上次 PI_AI_ERROR 207K 合并：压缩四轮三成一败）。
+**DSH 行为全谱（harness 层，非 S1）**：三次 85% 大压缩（223K→76.6K，TTFT 4m11-4m18s）+顶满后局部压缩锯齿（108K 稳态）+write 顶满截断×2（malformed_tool_call）+磁盘损坏自主修复（24K write+小步 edit）+**204.9K 输出层异常**（重播旧思考+欢迎语+默认目录；2026-12-02 勘误：实测 req#72-73 会话 80 messages 存活，非崩溃重置）——DSH 异常边界 ~205K（204.9K 输出层异常 + 207K PI_AI_ERROR；压缩四轮三成一败）。
 
 **编译**：1001F3C14A520624（decode.cpp +13/context.cpp +21/-3，第一次 exe 锁失败→停服重编，BUILD-EXIT=0 21:27）。
 
@@ -8870,3 +8870,24 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 - **重建规则**：需要重放历史构建时，用对应源码 commit 重建，文件名带 `-rebuilt-<date>` 后缀，不沿用原 sha 标注，避免与原件混淆。
 - **受影响标注**：`4146334`（revalidate 证据轮）、`9735188C`（planner 退出码首轮）、`83FADBD6`（seal 内因轮）三件的日志与 sha 记录保留；如需重跑，按上述 rebuilt 规则标注。
 
+
+## §262 探针批：205K 超池受控探针与 admission 500 清理窗发现（2026-12-02 08:00-11:00）
+
+**探针迭代**：v1（255K 超标+thinking 吃满 96 token 输出，无效）→v2（标定比率 1.55 未反馈主 prompt 构造，交叉审核指正）→v2.1（ratio 在线反馈）→v2.2（标定轮降池内 100K+逐轮失败重试至多 2 次+invariant 实时抓取）。最终 v2.2 三轮 205,137 token（偏差 0.07%）全部完成。
+
+**结果**：三轮答案逐字一致（四代号全命中，零波动）；针块核对四针全落在 KEPT 区（2048 块，TELE 独立抽查证实 801/1282/1762/2243 全中）——探针无对照，P1-a/P1-b 无法区分。v3 收敛方案：按 KEPT 补集反选针位（固定同 prompt）+每轮重核 KEPT 漂移（漂移轮标 invalid）+正控双针（KEPT 针+sink 区针）+判据 P3-a/b/c 测前写死。
+
+**硬事实**：
+- 超池同规模连发 admission 500：前请求 done 后 +2.2-2.3s 清理窗内同规模 admission 必败一次（3/3 样本；100K→205K 反例不触发）；失败生灭 0.169s 在准入闸门（预填未开始）；重试必成。修法方向收敛：admission 等待清理完成（清理并入 admission 依赖），非盲目内部重试。
+- 预填吞吐退化：~230-240 tok/s（池内 100K 与超池 205K 同速），比基线 1.5-2.3K tok/s 低 6-10 倍，全程性非超池特有。
+- P2 台账：3 个 InvariantFailure 出口实测命中（I1 snapshot not stable@admission 131-170ms；I2 not consume aborted@generation 16min；I3 ownership not ordered@generation 10.5min）。
+
+**证据**：logs/test_probep2_diag.log（req#1-11）；work/data/probe_v2.out；交叉审核双文件（work/data/CODE报告/20261202-TELE交叉审核_探针线审核意见.md、20261202-CODE交叉审核_探针线TELE意见.md）。
+
+**待续**：探针 v3 对照实验（已批）；P2 admission 打点+抛出点定位+修法方案（已批分析先行不修码）；提交批攒待令牌（§260 勘误单行+本节）。
+## §263 R-c 有界重试实施（2026-12-03）
+
+- 现象：205K 超池请求在上一请求完成后数秒内 admission 抛 "active KV snapshot full page is not stable"（kv_store.h:1606），HTTP 500。
+- 时间窗方案（等待至 since_done>=3000/5500）实测 3033/5540/5551ms 三档均失败，撤除。
+- 改为有界重试：非流式分支捕获该文案的 logic_error，退避 1000/2000/3000ms，最多 4 次尝试；每次重试前记 attempt=N；其余 logic_error 原样抛出。
+- 产物 sha16=AAA806CE77EA9CC2（2026-12-03 05:12:23）；判据 a/b 成立、c 间接成立；anthropic 路径 obj 通过未实机触发。

@@ -8892,3 +8892,4 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 - 改为有界重试：非流式分支捕获该文案的 logic_error，退避 1000/2000/3000ms，最多 4 次尝试；每次重试前记 attempt=N；其余 logic_error 原样抛出。
 - 产物 sha16=AAA806CE77EA9CC2（2026-12-03 05:12:23）；判据 a/b 成立、c 间接成立；anthropic 路径 obj 通过未实机触发。
 - 引擎树发布机械化 20261203_204204：line-coder390@eaeeab7 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+- 引擎树发布机械化 20261204_040250：line-coder390@5266006 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

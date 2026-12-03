@@ -1,0 +1,72 @@
+From 896e68b6981f039278e8e34129e86da66ce440f3 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Thu, 3 Dec 2026 22:33:28 +0800
+Subject: [PATCH 1/2] =?UTF-8?q?diag(kvmem):=20mask=20dump/=E8=B0=83?=
+ =?UTF-8?q?=E7=94=A8=E5=BA=8F=E5=8F=B7=E5=85=B3=E8=81=94/=E5=B0=BE?=
+ =?UTF-8?q?=E6=AE=B5=E6=89=93=E7=82=B9=E6=B8=85=E7=90=86=EF=BC=88V0=20?=
+ =?UTF-8?q?=E5=88=A4=E6=8D=AE=E4=B8=89=E4=BB=B6=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../qwen3_5/program/storage/context.cpp       | 24 +++++++++++++------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index 439a017..d5c8678 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -825,10 +825,6 @@ bool ProgramImpl::partial_tail_cow_required(const KVAddressSpaceStore& addresses
+                           replica.committed_columns == pages.committed_columns(tail);
+     }
+     const bool cow = tail_refs > 1 || (!tail_resident && !replica_current);
+-    std::fprintf(stderr,
+-                 "[diag] tail cow: frontier=%u tail=%u refs=%u resident=%d current=%d cow=%d\n",
+-                 frontier, required - 1U, tail_refs, tail_resident ? 1 : 0,
+-                 replica_current ? 1 : 0, cow ? 1 : 0);
+     return cow;
+ }
+ 
+@@ -2679,6 +2675,7 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
+                                 const KVAddressSpaceHandle& address, const char* which,
+                                 const char* site) {
+     if (cache == nullptr || span_pages == 0 || !addresses.valid(address)) { return; }
++    static std::atomic<unsigned long long> dump_seq{0};
+     const std::size_t words = (static_cast<std::size_t>(span_pages) + 31U) / 32U;
+     std::vector<std::uint32_t> bits(words, 0U);
+     const std::uint32_t mapped = addresses.mapped_pages(address);
+@@ -2703,14 +2700,27 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
+             if (page >= mid_lo && page < mid_hi) { ++mid_hidden; }
+         }
+     }
++    if (const char* mp = std::getenv("NINFER_KVMEM_MASK_DUMP"); mp != nullptr && mp[0] != 0) {
++        const unsigned long long seq = ++dump_seq;
++        const std::string base = std::string(mp) + "." + which + "." + std::to_string(seq);
++        if (FILE* fh = std::fopen((base + ".hid").c_str(), "ab"); fh != nullptr) {
++            std::fprintf(fh, "# which=%s site=%s seq=%llu span=%u resident=%u hidden=%u\n",
++                         which, site, seq, span_pages, resident, hidden);
++            for (std::uint32_t page = 0; page < span_pages; ++page) {
++                const bool sel = page >= mapped || pages.device_resident(addresses.logical_page(address, page));
++                if (!sel) { std::fprintf(fh, "%u\n", page); }
++            }
++            std::fclose(fh);
++        }
++    }
+     cache->install_selection(bits);
+     // Only a non-zero reading is news: a mask that hides nothing stays silent (no per-step spam).
+     if (hidden != 0) {
+         std::fprintf(stderr,
+-                     "[ninfer] mask hidden: which=%s site=%s span=%u resident=%u hidden=%u "
++                     "[ninfer] mask hidden: which=%s site=%s req=%llu span=%u resident=%u hidden=%u "
+                      "first_hidden=%u last_hidden=%u mid_hidden=%u mid_lo=%u mid_hi=%u\n",
+-                     which, site, span_pages, resident, hidden, first_hidden, last_hidden,
+-                     mid_hidden, mid_lo, mid_hi);
++                     which, site, static_cast<unsigned long long>(dump_seq.load()), span_pages,
++                     resident, hidden, first_hidden, last_hidden, mid_hidden, mid_lo, mid_hi);
+     }
+ }
+ } // namespace
+-- 
+2.55.0.windows.4
+

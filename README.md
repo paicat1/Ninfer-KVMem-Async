@@ -611,3 +611,11 @@ SWIFT 线同理：`swift15_iq3s_mtp+dflash2.ninfer`（13.29 GiB）取代原单 M
 | 三元量化工具链 / 转换 / 校验 | 沈三殊（shensanshu）· ModelScope `shensanshu/ninfer-ada-ternary` | 见其发布页 |
 
 本仓为上游衍生的部署/验证工程（非官方发布方）；详见 `LICENSE`（Apache-2.0）与 `NOTICE.md`。
+
+## 引擎身份与缺陷状态（2026-12-04）
+
+- 源码：`line-coder390` @ `5266006`；发布快照 `engine-main` @ `8dbb44c`
+- 在役构建：`build-out/build-1208b`，exe sha16 `A3D3E72AED46B913`
+- 已修：超池上下文不可读（恢复顺序倒置 + 预留槽位饿死）；返回顺序按检索得分、页池预留槽位可用于回填
+- 已修（前役）：admission 500 清理窗有界重试；死亡谷慢态 watchdog
+- 已知未解：池满冷预填充 126-147 tok/s vs 空池 1.0-1.9k，机理未定案（候选：depth 自放大残效 / 驱逐与 prefill 交错 / host 状态），单变量 A/B 挂账

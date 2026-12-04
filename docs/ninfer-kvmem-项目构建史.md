@@ -8893,3 +8893,16 @@ rewrite-restore 分支；无差别钳制会改变该路径行为，且 reuse_bas
 - 产物 sha16=AAA806CE77EA9CC2（2026-12-03 05:12:23）；判据 a/b 成立、c 间接成立；anthropic 路径 obj 通过未实机触发。
 - 引擎树发布机械化 20261203_204204：line-coder390@eaeeab7 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261204_040250：line-coder390@5266006 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §264 十二-四夜战：超池错位三修复收口与夜测快照（2026-12-04）
+
+- 三修复（内层 line-coder390@5266006）：restore 按检索得分序；页池预留槽位可继续回填；掩蔽打点加调用序号与逐页落盘开关。
+- 修复判据（夜测 250 请求）：InvariantFailure=0、ContextCacheExhausted=0、crash=0；145 条超池请求（max 209,425 tok≈1.70 倍池）跑通。
+- restored 口径：preferred=1117/1152 档 219 条样本 restored==preferred（行号锚定可复现）。
+- reservation 修复以实测零异常为据，非结构性保证（池级 reserved_pages，text/backend 预留不对称理论风险在案）。
+- 冷预填充已知未解，机理未定案：池满 126-147 tok/s vs 空池 1.0-1.9k（req#59/96/207）；候选=depth 自放大残效（context.cpp:2227-2246 旧记载 vs launcher 内在案新记载结论相反，v2.1 前后两代）/驱逐与 prefill 交错/host 状态，均未证；单变量 A/B（depth=1，当前负载 75-209K）挂账待服务窗口。
+- 启动器修复：ninfer_launcher.py:60 起服锚 build-1208a→build-1208b（在役 A3D3E72AED46B913）。
+- 发布态：engine-main 8dbb44c（src 快照 5266006）；publish -CheckOnly delta=0。
+- 统计件：evidence/20261204-夜测统计.md。
+
+- 上游对照（事实记录）：`1314521gjy/ninfer-fusion-kvmem` 最后 push=2026-10-20（`9a5a920` B37 ring+long-anchor 修复）；`b6e6c20..9a5a920` 共 7 commit（含 `5f97276` KV 池/流式六修+三 arch 构建，239 文件/+44K 行）未合入本线；其修复清单 §3.2 宣告「题面 token > 池 ⇒ 单请求答案不可信」，与本线超池修复结论相左；重叠矩阵/超池埋针终验/depth A/B 三项挂账。本线 fork 点为上游 10-04 初版（`81e62db`）。

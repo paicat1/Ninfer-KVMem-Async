@@ -57,7 +57,7 @@ ENGINE_DIR  = os.path.dirname(ENGINE)
 #   但**正确修法是恢复文件**（已用同 sha 的 lineage\G2_default_depth1.exe 逐字节拷回）⇒ 指针一并改回原路径，行为不变。
 # 2026-11-27（乙）：指向 B 计划件。ENGINE_SELF 是历史锚——下拉来源是 registry（见 L71-75 在案结论：
 #   ENGINE_OPTIONS 已删、实际下拉 = engine_registry），此处改指向不改变任何起服行为。
-ENGINE_SELF = os.path.join(ROOT, "build-out", "build-1208a", "apps", "ninfer-serve.exe")   # B 计划件 5CB1340D
+ENGINE_SELF = os.path.join(ROOT, "build-out", "build-1208b", "apps", "ninfer-serve.exe")   # 在役 A3D3E72AED46B913
 # 2026-10-31：16 个 DLL（libcurl/z/cublas/avcodec…）只在 self-built-20261008\；lineage\ 件零 DLL。
 # 启动器直跑 lineage\*.exe 时必须把 DLL 目录放进 PATH，否则加载器报 libcurl.dll / z.dll 缺失。
 DLL_DIR = os.path.join(ROOT, "engine", "self-built-20261008")

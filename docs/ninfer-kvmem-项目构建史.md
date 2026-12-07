@@ -8969,3 +8969,30 @@ B = 日志 req#3-9  decode 中位 128.7
 **⑦ argv**：两臂 53 项，除 exe 路径与 reqlog 路径外逐项全等（实测归一后 diff=0）。
 
 **⑧ 结论**：假设②闭合——500 修复未引入 decode 回归（限本组条件）。
+
+## §266 慢态归因受控实验与 S2 会话实验（2026-12-07）
+
+**① 数字**：A1 空池 60K/90K decode 111.4/113.1（accept 47.3%/52.5%）；a1_full 灌池 181K 后 90K=190.6（accept 75.8%）；
+a118 空池 162.6 vs 满池 161.3（差 0.8%）；d 臂 118K+output 4,222 = 166.8；a135 超池 133,475 tok = 83.5
+（host_backed>0 780/1,104 commits，commit_total_us med 65µs，mask hidden 样本 8）。
+S2 会话实验 64 条 done：decode 38.1–299.8，**decode<10 = 0 条**，hidden max 1,372 页，host_backed>0 占 28.0%。
+
+**② 阶段/原因**：为定位 DSH 长会话 2–4 tok/s 慢态，依次排除：水位（A1）、KV commit 传输（commit_us 0.5%）、
+output 长度（d 臂）、单次超池 host_backed（a135）。四组受控臂均未复现 <10 tok/s。
+
+**③ Δ 对基线**：decode 基线 40% 档 131.0 / 80% 档 52.8（§265）；本轮受控臂在 116–133K 区间 83.5–166.8，
+高于 80% 档基线，未见回归。
+
+**④ 结论**：慢态不可由"单请求 + 池状态"复现；触发条件指向多轮累积（工具调用链/前缀反复失效）。
+S2 实验按写死判据（output≥500 且 decode<10 连续 2 条 + hidden≥100 + host_backed>0）判**未复现**。
+
+**⑤ 新发现**：① `commit_sequence_kv` 全程耗时 39–81µs（插桩件 65063765），选页/提交非主因；
+② 超池单请求 host_backed 常驻 70.7% 时 decode 仍 83.5；③ `mask hidden` 在受控臂仅个位数页，
+与 DSH 峰值 141–148 差约 20 倍；④ reqlog `engine_timing.decode.host_exposed_seconds/rounds` 可算每步 host 耗时
+（59–88ms vs 压缩后 25–26ms）。
+
+**⑥ 新挂账**：① throughput 行 host% 口径未证（源码未定位）；② `hidden` 精确公式待验；
+③ 监控停采 `break` 只跳出内层 for（已定位未修）；④ 慢态需多轮累积路径复现，单发臂无效。
+
+**⑦ 提交**：ae479b3（tee ANSI）、28b05b8（快照/台账）、d246e27（测试规范 v2）、213ea10（12-04 实验数据）、
+43cefbf（repro 门排除 docs/05）。

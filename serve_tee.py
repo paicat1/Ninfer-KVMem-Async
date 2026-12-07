@@ -43,11 +43,31 @@ import subprocess
 import sys
 import time
 
-try:
-    import colorama  # 可选依赖：启用 Windows ANSI/VT 色码渲染（缺失时降级为无色）
-    colorama.init()
-except ImportError:
-    colorama = None
+def _enable_windows_vt():
+    """让 cmd.exe 认 ANSI：ctypes 直接置 ENABLE_VIRTUAL_TERMINAL_PROCESSING（0x4）。
+    不依赖第三方包；无控制台/老系统/任何异常一律静默返回 False，不阻断 serve。"""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        handle = k32.GetStdHandle(-11)          # STD_OUTPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if not k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False                       # 输出被重定向/无控制台
+        return bool(k32.SetConsoleMode(handle, mode.value | 0x0004))
+    except Exception:
+        return False
+
+
+_VT_ENABLED = _enable_windows_vt()
+if not _VT_ENABLED:
+    try:
+        import colorama  # 老系统兜底：colorama 自己会开 VT（本机未装则走无降级）
+        colorama.init()
+        _VT_ENABLED = True
+    except ImportError:
+        colorama = None
 
 # ---- 颜色（ANSI 256 / VT100）----
 C_RED    = "\033[91m"
@@ -288,6 +308,8 @@ class LogSampler:
 def colorize(line):
     """给日志行中的关键数据上色：decode数值(绿)、接受率%(红)、prefill数值(黄)。
     直接输出 ANSI/VT 色码 —— 本终端原生支持，无需 colorama。"""
+    if not _VT_ENABLED:
+        return line          # B2：终端不支持 VT 时降级为无色（不输出原始转义码）
     # decode 数值 -> 绿："decode 129.6 tok/s"
     line = re.sub(r"(decode )(\d+(?:\.\d+)?)( tok/s)",
                   lambda m: m.group(1) + C_GREEN + m.group(2) + C_RESET + m.group(3), line)

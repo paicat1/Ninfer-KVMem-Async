@@ -59,7 +59,9 @@ function Get-TargetFiles {
 # 排除两类自身即证据的文件：
 #   ① evidence\audits  —— 对既有结论的复核，本身不产出归因（2026-11-14 由 tech-audit 触发）
 #   ② evidence\repro   —— 复现记录本身就是证据源，要求它引用自己会无限递归
-$files = @(Get-TargetFiles) | Where-Object { $_ -notmatch '\\evidence\\audits\\' -and $_ -notmatch '\\evidence\\repro\\' }
+#   ③ docs\05-交接与值守\ —— ③类工作流工件（2026-12-03 用户裁决：永不入库；心跳自动化持续追加，
+#      永久性脏文件被本门扫描 = 所有 commit 被拦；2026-12-04 用户批 A 案排除，内容门不适用）
+$files = @(Get-TargetFiles) | Where-Object { $_ -notmatch '\\evidence\\audits\\' -and $_ -notmatch '\\evidence\\repro\\' -and $_ -notmatch '\\docs\\05-交接与值守\\' }
 if ($files.Count -eq 0) { Write-Output 'PASS[claim-repro]: 无待检落盘件'; exit 0 }
 
 $fail = @()

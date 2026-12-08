@@ -9111,3 +9111,31 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 - 独立 CMake 工程用 `CMAKE_CURRENT_SOURCE_DIR/../../../engine-src/...` 定位引擎源；**该相对深度决定落位**：
   源码目录必须在仓根下第 3 层（`tools/bench/<target>/`、`scripts/bench/<target>/` 均满足）。
 - 构建环境取 `build/s6_1208a.bat:28`（vcvars64）+ `:31`（ninja/cuda/cmake PATH）两条前导；不新增构建入口。
+
+## §272 缩配臂：打分核容量来源修正与 114.8× 下降（2026-12-08）
+
+- 阶段原因：§268 的 nsys 全量剖析显示，120K 预填中 `kvmem_retrieve_scores_kernel` 单次 p50 202 ms、单请求累计 154 s，占 wall 80%。该核按 `capacity_blocks` 组织工作，而该值取自 `max_context / kPagedKVPageSize = 4096`，与实际页池（`--kv-capacity 122880` ⇒ 1,920 页）不一致，扫描范围里约 2,176 块落在池外。
+- 源码改动（`text.cpp` 两处，`kvmem_round_begin` / `kvmem_round_end`）：`batch_text_kv_->max_context() / kPagedKVPageSize` → `batch_text_kv_->page_pool().capacity_pages()`，+2/−2；KVMem 索引入场容量随池变化（4,096 → 1,884 块）。
+- 相关提交：engine-src 仓 `b6d823a`（`perf(kvmem)`，3 文件 138+/1−）——打分 D2H 与事件记录改为 chunk 尾投递（issue）、选页前消费（consume），加 `CONSUME_OFF` / `SKIP_SYNC` / `OVERPOOL_TOKENS` 三只起服级开关与 `[diag] commit_total_us` 诊断，并更正一条与事实不符的注释。
+- 重编：`build\s6_1208a.bat` 全新树冷编，1,089 目标、0 错误；警告 82 条全部来自 third_party（xgrammar C4068/C4715）、MSVC 头（C4996/C4267/C4018/C4244）与未改动文件（`host_kv_store.h:227` C4477），本批三文件 0 条。产物 sha16 `E8A83F40FD60ED7F`，arch 门 `sm_120a=384 / sm_86=0 / ptx=0`，归档入 `engine\lineage\MANIFEST.txt` 与 `docs\01-构建与发布\BUILD_LEDGER.jsonl`。
+- 容量与装配（干跑，120,011 token prompt / 194 output）：`kvmem_index blocks=1884 bytes=117.9 MiB`（原 4,096 / 256.2 MiB）；`capacity | pages 1,884/4,096 | runtime 3.87 GiB | free 0 B`；`prepare` 六条全部 `missing=0`，本请求 `entitlement=1880`、`commit pages` 峰值 1,879；无拒绝、无 429、无 overpool 事件。1,884 页对 120K 请求装得下，余量 4 页。
+- 确定性：两次正式请求 content 的 `sha256[:16]` 均为 `C01580262409DD36`；第二次同语料请求命中前缀缓存 100%（`cache 120,006`、TTFT 320 ms），只产生 1 条 `CONSUME`，该遍只作确定性样本。
+- 端到端（对 §269/R1b 冷池基线）：wall 69.8 s（191.4 / 193.9 s，−63.5% / −64.0%）；TTFT 1m 8.1s（3m 9.7s）；prefill 1.77k tok/s（624.7）；decode 114.6 tok/s（118.7，−3.5%，未归因）。
+- 打分核（nsys，同核对照）：651 次，p50 **1.760 ms**（基线 202.036 ms，114.8×）、p90 3.161 ms（539.303 ms）、累计 1,238.1 ms（153,975.3 ms，124.4×）；占 wall 由 80.4% 降至 1.8%。工作量形状一致：同核 651 次、`mean_k_accumulate` 5,072 次、全轨迹 kernel 599,627 条，两臂三项相同。
+- 选择结果不变：`scripts/bench/kv_kept_diff.py` 对比 R1b 与本臂各 71 对 `KEPT`/`CONSUME`，`n_blocks`、kept 集合、`sum_score` 均 0 分歧（`max|dsum|=0`）。
+- 机制判断：两臂 `n_blocks` 与 kept 逐条相同，唯一结构差是 `capacity_blocks`（4,096 对 1,884）⇒ 该核耗时随 capacity 走、不随已写块数走。此关系列为首要回归项：后续任何改动触及 capacity 或索引容量，先复测该核 p50 与 kept 逐条一致。按此机理，缩配后该核耗时应不再随历史长度增长（capacity 固定），此预期尚无多点实测，一并列入回归项。
+- 预算：索引 256.2→117.9 MiB（−138.3 MiB）；KV 页数差 36 页 × 1.594 MiB/页 = 57.4 MiB；合计约 195.7 MiB。
+- 决策：R1a（WDDM 逐页驻留）不推进，降级为观察项——阶段 2 判据“打分核 600 ms → ≤10 ms”已由本次缩配达成（1.760 ms），残余 1.238 s/请求仅占 wall 1.8%；`free 0 B` 与逐页逐出风险保持未解，若 capacity→核耗时关系回退则重新启用。
+- 新挂账：decode −3.5% 未归因（两臂 media-cache 不同源：1.00 GiB 对 512 MiB）；nsys 仅一遍，基线剖析文件未记录 exe sha，血统未独立核。
+- 微基准迁移（承 §267-§271）：`mmq_tiles` 由 `tools/bench/mmq_tiles` 迁至 `scripts/bench/mmq_tiles`（目录深度不变，CMake `-S` 一处随迁；512×2048 冒烟 `eq128` 列与迁移前一致）；两份 sweep CSV 与三只离线探针（`bw_h2d` / `cublas_i8_peak` / `gguf_shapes`）同迁，探针 DLL 目录改为 `--dll-dir`（默认仓根相对）。
+- 打分核驻留对照（微基准，n_blocks=1872、64 token、24 头）：`kbar` device 2.70 ms/次 vs pinned-host 412 ms/次（153×）；phase2 全段占内核 41-50%；原子替换仅差 0.07%/1.9%；`hg=6` 两种放置分别 +54.3%/+20.0%（负结果）。端到端采样的核时长随历史呈 n^1.6，与 pinned-host 臂 n^1.57 同形、与显存臂线性不同形——当时据此把主因归到索引服务位置；缩配后该结论由本节的 capacity 关系取代。
+- 新增 `scripts/bench/kv_kept_diff.py`：日志 `KEPT`/`CONSUME` 配对对比，支持 `--req N` 分段、条数→`n_blocks`→kept 集合→`sum_score`（容差 1e-3）四级比对、首个分歧定位并打印双方原文行，内置 4 例自测（一致 / kept 分歧 / 容差内漂移 / 超差）。
+- 工程约束补充：含中文注释的引擎 `.cu` 编译需 `-Xcompiler=/utf-8`；含中文注释的 `.ps1` 治理件必须以 UTF-8 BOM 保存（Windows PowerShell 5.1 执行面）；`.gitignore` 保持 CRLF，构建史正文为 LF。
+
+## §272.1 容量来源回退与回归门（2026-12-08 20:20-20:32）
+
+- 触发：真实会话 span 增至 1,924 块（> 池 1,920）时，`mean_k_index` 追加越界（`appending 6 block(s) at 1918 exceeds the reserved capacity 1920`），请求返回 HTTP 500 并释放全会话 KV。根因是 §272 的容量来源改动把索引容量从 4,096 块降到池页数，而越界断言保留。
+- 处置：`git restore` 撤销 `text.cpp` 两行（回 `max_context` 来源），重建件 sha16 `F30F8BD8CA1267BB`，arch 门 `sm_120a=384 / sm_86=0 / ptx=0`。
+- 回归门：123,391 token 单发（`span=1929`）HTTP 200、completion 64、无 5xx、无 invariant；独立 `count_tokens` 与 `prompt_tokens` 同为 123,391；VRAM 峰值 15,946 MiB。
+- 提速门：nsys p0 p50 **149.034 ms**（n=651），wall 190.2 s；对照 §272 缩配件 1.760 ms、旧件 202.036 ms。判"部分保留"，与预期零保留不符，记入挂账。
+- 结论：保留 `max_context` 容量来源；缩配不作为构建档位；2.17× 容量差却带来 114.8× 提速的超线性机理转入后续设计任务隔离。

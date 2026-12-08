@@ -148,3 +148,6 @@ build-out/
 # 2026-11-14：SDA 治理体系自身的产物不入库（跨项目治理流程、权威入口表等）；
 #   项目自己的审计/违规/演化证据（evidence/audits/）必须入库，那是技术资产。
 docs/00-索引/
+
+# 2026-12-08: per-request experiment logs (full prompt/response bodies); not distributed with the repository.
+evidence/reqlog/

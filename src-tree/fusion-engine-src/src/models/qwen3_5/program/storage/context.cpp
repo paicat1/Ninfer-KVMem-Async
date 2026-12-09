@@ -25,6 +25,16 @@
 
 namespace ninfer::models::qwen3_5::detail {
 
+namespace {
+bool probe_drop_log_enabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("NINFER_PROBE_DROP_LOG");
+        return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+    }();
+    return enabled;
+}
+}  // namespace
+
 bool ProgramImpl::valid_sequence(SequenceHandle handle) const noexcept {
     if (ContractAccess::owner(handle) != this) { return false; }
     const std::uint32_t lane = ContractAccess::lane(handle).value;
@@ -2495,7 +2505,9 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
             pages.release_active_reference(logical);
             if (pages.drop_device_replica(logical)) {
                 ++demoted;
-                std::fprintf(stderr, "[ninfer] probe-drop: id=L2458\n");
+                if (probe_drop_log_enabled()) {
+                    std::fprintf(stderr, "[ninfer] probe-drop: id=L2458\n");
+                }
             }
         }
         const double t_tail1 = kDemoteProfile ? now_ms() : 0.0;
@@ -2570,7 +2582,9 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
             pages.release_active_reference(logical);
             if (!pages.drop_device_replica(logical)) { continue; }
             ++demoted;
-            std::fprintf(stderr, "[ninfer] probe-drop: id=L2526\n");
+            if (probe_drop_log_enabled()) {
+                std::fprintf(stderr, "[ninfer] probe-drop: id=L2526\n");
+            }
         }
     }
     // Flush the trailing partial batch (scan ran out, target met, or cancellation fired).
@@ -3204,6 +3218,15 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
             // 2026-11-27 诊断接线：SCORE_DUMP 的导出函数此前**没有调用点**（死代码），
         //   在选页前补一次调用，开关 NINFER_TERNARY_KVMEM_SCORE_DUMP 才真正生效。
         ops::detail::kvmem_score_dump_if_requested("text_prefill");
+        // Plan A step 2: consume the event-recorded score before selecting. If no fresh
+        // selection was published, drop the stale one so the selector falls back to IDF.
+        {
+            const std::uint64_t seq_before = ops::detail::kvmem_score_consumed_seq();
+            ops::detail::kvmem_score_consume("text_prefill", 0, nullptr);
+            if (ops::detail::kvmem_score_consumed_seq() == seq_before) {
+                ops::detail::kvmem_score_clear_selection();
+            }
+        }
         preferred = select_retrieval_pages(sequence, sink_pages, mapped_now, budget);
             sequence.ring_keep          = preferred;
             sequence.ring_scored_mapped = mapped_now;
@@ -3333,6 +3356,7 @@ void ProgramImpl::commit_sequence_kv(SequenceState& sequence, std::uint32_t main
     // LOCAL PROTOTYPE: keep the retrieval masks in step with the committed frontier as well. This
     // is a CONSERVATIVE safety net (sink + the resident recent window, no retrieval); the full mask
     // is re-installed by ensure_sequence_kv_mapped before the next attention reads the cache.
+    const auto commit_t0 = std::chrono::steady_clock::now();
     const std::uint32_t window_pages = proto_kv_window_pages();
     if (window_pages != 0 && text_kv_pages != nullptr && text_kv_addresses != nullptr &&
         text_kv_pages->physical_pool().usable_pages() <
@@ -3367,6 +3391,11 @@ void ProgramImpl::commit_sequence_kv(SequenceState& sequence, std::uint32_t main
                              .count()));
     }
 
+    std::fprintf(stderr, "[diag] commit_total_us=%llu\n",
+                 static_cast<unsigned long long>(
+                     std::chrono::duration_cast<std::chrono::microseconds>(
+                         std::chrono::steady_clock::now() - commit_t0)
+                         .count()));
     if (hybrid_) { hybrid_publish_blocks(sequence); }
 }
 

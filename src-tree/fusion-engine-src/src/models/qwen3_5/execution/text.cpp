@@ -1875,7 +1875,7 @@ void TextContext::kvmem_round_end() {
         ops::detail::kvmem_score_set_harvest_layers(harvest->layers_harvested(), harvest->layers());
     }
     // D2H + sync + selection, at the chunk tail and outside any capture (the glue's own contract).
-    ops::detail::kvmem_score_finish("text_prefill_chunk", kvmem_round_width_, ctx_.stream);
+    ops::detail::kvmem_score_issue("text_prefill_chunk", kvmem_round_width_, ctx_.stream);
     // Clear the process-wide hook state as well: this card is done with the round, and the static in
     // attention.cpp must not describe a round that no longer exists (a later pass would otherwise see
     // a stale armed width -- the mismatch that crashed the worker on turn 2, 2026-10-02).

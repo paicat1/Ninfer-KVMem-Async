@@ -145,6 +145,14 @@ struct KvMemScoreProbe {
     std::int32_t n_heads         = 0;
     std::int32_t n_kv_heads      = 0;
     std::int32_t head_dim        = 0;
+    // Plan A (2026-12-05): deferred sync infrastructure. `ev` is re-recorded per chunk;
+    // issued_seq/consumed_seq guard against consuming a stale selection.
+    cudaEvent_t   ev           = nullptr;
+    std::int32_t  pending_n_blocks = 0;   // snapshot taken at issue()
+    std::int32_t  pending_q_used   = 0;   // query span snapshot taken at issue()
+    std::uint64_t issued_seq   = 0;
+    std::uint64_t consumed_seq = 0;
+
     bool armed    = false;                 // 本 chunk 正在打分
     bool scored_this_chunk = false;        // 本 chunk 真的累加过（否则 finish 打出来的是全零假日志）
     bool failed   = false;                 // 出过致命几何/分配错 ⇒ 之后一律不打分（但引擎继续跑）
@@ -154,12 +162,26 @@ struct KvMemScoreProbe {
 
 inline KvMemScoreProbe& kvmem_score_probe() {
     static KvMemScoreProbe probe;
+    static const bool ev_ready = [] {
+        (void)cudaEventCreateWithFlags(&probe.ev, cudaEventDisableTiming);
+        return true;
+    }();
+    (void)ev_ready;
     return probe;
 }
 
 // LOCAL (2026-10-02, the caller step): the block ids selected by the most recent kvmem_score_finish().
 // ASCENDING (kvmem_select.h:30-33 -- never score order). Empty = no fresh selection, see the note on
 // KvMemScoreProbe::kept. Read by ProgramImpl::select_retrieval_pages as the ring's `preferred` set.
+inline std::uint64_t kvmem_score_issued_seq() noexcept {
+    return kvmem_score_probe().issued_seq;
+}
+inline std::uint64_t kvmem_score_consumed_seq() noexcept {
+    return kvmem_score_probe().consumed_seq;
+}
+
+inline void kvmem_score_clear_selection() noexcept { kvmem_score_probe().kept.clear(); }
+
 inline const std::vector<std::int32_t>& kvmem_score_selected_blocks() noexcept {
     return kvmem_score_probe().kept;
 }
@@ -261,6 +283,21 @@ inline void kvmem_score_fail(const char* why) noexcept {
 //
 // history_blocks 取**打分开始那一刻**的 blocks_written()：本 chunk 自己还没进索引（索引在 chunk
 // 之后才 append_round），所以它天然是"历史"——这正是检索该对的东西。
+
+// E1/案2 开关（2026-12-05 用户批）：起服级 static const，运行中改 ENV 无效。
+inline bool kvmem_score_consume_off() noexcept {
+    static const bool v = [] { const char* s = std::getenv("NINFER_TERNARY_KVMEM_CONSUME_OFF"); return s != nullptr && s[0] == '1'; }();
+    return v;
+}
+inline bool kvmem_score_skip_sync() noexcept {
+    static const bool v = [] { const char* s = std::getenv("NINFER_TERNARY_KVMEM_SKIP_SYNC"); return s != nullptr && s[0] == '1'; }();
+    return v;
+}
+inline long long kvmem_score_overpool_tokens() noexcept {
+    static const long long v = [] { const char* s = std::getenv("NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS"); return s != nullptr ? std::atoll(s) : 122880LL; }();
+    return v;
+}
+
 inline void kvmem_score_begin(std::int32_t requested_capacity, std::int32_t history_blocks,
                               std::int32_t tail_fill, std::int32_t block_tokens,
                               std::int32_t layers_total, std::int32_t n_heads,
@@ -269,6 +306,11 @@ inline void kvmem_score_begin(std::int32_t requested_capacity, std::int32_t hist
     if (!kvmem_score_enabled()) { return; }
     KvMemScoreProbe& p = kvmem_score_probe();
     if (p.failed) { return; }
+    // 案2（2026-12-05 用户批）：请求入场一次性判定——本请求 token 数超池则整条不打分。
+    // tokens = (history_blocks-1)*block_tokens + tail_fill（尾块用真实填充）。
+    const long long req_tokens =
+        static_cast<long long>(history_blocks - 1) * static_cast<long long>(block_tokens) + tail_fill;
+    if (req_tokens > kvmem_score_overpool_tokens()) { p.kept.clear(); return; }
 
     // LOCAL (D-12, 2026-10-02): a round that ends up NOT scoring -- because its chunk does not contain
     // the query span (see kvmem_score_accumulate) -- must not leave the PREVIOUS round's selection
@@ -516,6 +558,86 @@ inline void kvmem_score_accumulate(std::int32_t fidx, const void* q, std::int32_
 //
 // 免 oracle 自检：契约保证 `sum_b score[b] == n_query_tokens`（与带掩码与否无关）⇒ sum_score 就是
 // 内置 oracle。对不上说明打分器没跑、跑了半截、或几何配错 —— 三种都得当场喊出来。
+// Plan A step 1 (2026-12-05): issue half. Same four short-circuits as finish(), then D2H +
+// event record. Call site: TextContext::kvmem_round_end (text.cpp, finish->issue 2026-12-05);
+// consume half: ProgramImpl::ensure_sequence_kv_mapped (context.cpp), before select.
+inline void kvmem_score_issue(const char* /*label*/, std::int32_t query_tokens,
+                              cudaStream_t stream) noexcept {
+    if (!kvmem_score_enabled()) { return; }
+    KvMemScoreProbe& p = kvmem_score_probe();
+    if (!p.armed || p.failed || p.n_blocks <= 0) { return; }
+    if (!p.scored_this_chunk) { return; }
+    p.pending_n_blocks = p.n_blocks;
+    p.pending_q_used   = query_tokens > 0 ? query_tokens : p.chunk_tokens;
+    const std::size_t bytes = static_cast<std::size_t>(p.n_blocks) * sizeof(float);
+    if (cudaMemcpyAsync(p.score_host.data(), p.score, bytes, cudaMemcpyDeviceToHost, stream) !=
+        cudaSuccess) {
+        kvmem_score_fail("score D2H");
+        return;
+    }
+    if (p.ev == nullptr ||
+        cudaEventRecord(p.ev, stream) != cudaSuccess) {
+        kvmem_score_fail("event record");
+        return;
+    }
+    ++p.issued_seq;
+}
+
+// Plan A step 2 (2026-12-05): consume half. Waits on the event recorded by issue(), then does
+// the host-side sum/select/publish/log that finish() used to do inline. Kept separate so the
+// synchronous wait no longer sits inside the prefill chunk.
+inline void kvmem_score_consume(const char* label, std::int32_t query_tokens,
+                                cudaStream_t /*stream*/) noexcept {
+    if (!kvmem_score_enabled()) { return; }
+    if (kvmem_score_consume_off()) { return; }   // E1：issue 照跑，消费端整段短路
+    KvMemScoreProbe& p = kvmem_score_probe();
+    if (p.failed || p.ev == nullptr) { return; }
+    if (p.issued_seq <= p.consumed_seq) { return; }   // nothing new issued
+    if (!kvmem_score_skip_sync() && cudaEventSynchronize(p.ev) != cudaSuccess) {
+        kvmem_score_fail("event sync");
+        return;
+    }
+    const std::int32_t budget_tokens = kvmem_score_env_i32("NINFER_TERNARY_KVMEM_SCORE_BUDGET", 32768);
+    const std::int32_t sink_tokens   = kvmem_score_env_i32("NINFER_TERNARY_KVMEM_SCORE_SINK", 4096);
+    const std::int32_t recent_tokens = std::getenv("NINFER_TERNARY_KVMEM_SCORE_RECENT") != nullptr
+                                           ? kvmem_score_env_i32("NINFER_TERNARY_KVMEM_SCORE_RECENT", 0)
+                                           : 0;
+    const std::int32_t nb = p.pending_n_blocks > 0 ? p.pending_n_blocks : p.n_blocks;
+    double sum_score = 0.0;
+    for (std::int32_t i = 0; i < nb; ++i) { sum_score += static_cast<double>(p.score_host[i]); }
+    KvMemSelectConfig scfg;
+    scfg.total_blocks  = nb;
+    scfg.budget_blocks = budget_tokens / p.block_tokens;
+    scfg.sink_blocks   = sink_tokens / p.block_tokens;
+    scfg.recent_blocks = recent_tokens / p.block_tokens;
+    const KvMemSelectResult sel = ops::kvmem_select_blocks(scfg, p.score_host.data(), 0);
+    p.kept = sel.kept;
+    std::fprintf(stderr, "kvmem_score: MODE consume_off=%d skip_sync=%d overpool_tokens=%lld n_blocks=%d",
+                 kvmem_score_consume_off() ? 1 : 0, kvmem_score_skip_sync() ? 1 : 0,
+                 kvmem_score_overpool_tokens(), p.n_blocks);
+    std::fputc(10, stderr);
+    std::fprintf(stderr, "kvmem_score: KEPT");
+    for (std::size_t i = 0; i < sel.kept.size(); ++i) {
+        std::fprintf(stderr, " %d", static_cast<int>(sel.kept[i]));
+    }
+    std::fputc(10, stderr);
+    const std::int32_t skip = nb - static_cast<std::int32_t>(sel.kept.size());
+    const std::int32_t kept_first = sel.kept.empty() ? -1 : sel.kept.front();
+    const std::int32_t kept_last  = sel.kept.empty() ? -1 : sel.kept.back();
+    const std::int32_t q_used = p.pending_q_used > 0 ? p.pending_q_used
+                                : (query_tokens > 0 ? query_tokens : p.chunk_tokens);
+    std::fprintf(stderr,
+                 "kvmem_score: CONSUME label=%s n_blocks=%d budget_blocks=%d sink_blocks=%d "
+                 "recent_blocks=%d kept=%zu skip=%d kept_range=[%d,%d] sum_score=%.3f "
+                 "query_tokens=%d oracle_ok=%d issued=%llu consumed=%llu\n",
+                 label, nb, scfg.budget_blocks, scfg.sink_blocks, scfg.recent_blocks,
+                 sel.kept.size(), skip, kept_first, kept_last, sum_score, q_used,
+                 (q_used > 0 && sum_score > 0.5 * q_used && sum_score < 2.0 * q_used) ? 1 : 0,
+                 static_cast<unsigned long long>(p.issued_seq),
+                 static_cast<unsigned long long>(p.consumed_seq) + 1ULL);
+    ++p.consumed_seq;
+}
+
 inline void kvmem_score_finish(const char* label, std::int32_t query_tokens,
                                cudaStream_t stream) noexcept {
     if (!kvmem_score_enabled()) { return; }

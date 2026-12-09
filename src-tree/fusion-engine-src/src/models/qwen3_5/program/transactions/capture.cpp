@@ -219,17 +219,29 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     std::optional<KVActiveSnapshotShape> backend_snapshot_shape;
     if (publish_shared) {
         if (!sequence.kv) { throw std::logic_error("capture source has no KV bundle"); }
-        text_snapshot_shape =
-            text_kv_addresses->active_snapshot_shape(sequence.kv->text, sequence.text_kv_valid);
-        added.device.main_kv_pages = text_snapshot_shape->copied_pages();
+        try {
+            text_snapshot_shape =
+                text_kv_addresses->active_snapshot_shape(sequence.kv->text, sequence.text_kv_valid);
+            added.device.main_kv_pages = text_snapshot_shape->copied_pages();
 
-        if (sequence.kv->backend) {
-            const std::uint32_t backend_frontier = backend_kv_valid(sequence);
-            backend_snapshot_shape               = backend_kv_addresses->active_snapshot_shape(
-                *sequence.kv->backend, backend_frontier);
-            added.device.backend_kv_pages = backend_snapshot_shape->copied_pages();
+            if (sequence.kv->backend) {
+                const std::uint32_t backend_frontier = backend_kv_valid(sequence);
+                backend_snapshot_shape               = backend_kv_addresses->active_snapshot_shape(
+                    *sequence.kv->backend, backend_frontier);
+                added.device.backend_kv_pages = backend_snapshot_shape->copied_pages();
+            }
+            active_removed = active_snapshot_shared_resources(sequence);
+        } catch (const std::logic_error& error) {
+            // 方案(c) 2026-12-06：源序列含 host-backed/demote 满页 -> shape 不可用，
+            // 放弃本轮捕获（reserve 侧会走 skip_capture），不向请求层抛 500。
+            if (std::string(error.what()).find("active KV snapshot full page is not stable") ==
+                std::string::npos) {
+                throw;
+            }
+            assessment.publishes_shared  = false;
+            assessment.publishes_private = false;
+            return assessment;
         }
-        active_removed = active_snapshot_shared_resources(sequence);
     }
 
     detail::PhysicalResources replaced_private;
@@ -1446,6 +1458,18 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
         bool prepared = false;
         try {
             prepared = prepare_active_capture(transaction);
+        } catch (const std::logic_error& error) {
+            // 方案(c) 2026-12-06：源序列含 host-backed/demote 满页时，
+            // prepare 会抛 "active KV snapshot full page is not stable"。
+            // 此处走既有 abort 路径放弃本轮捕获（skip 语义），不再让 500 冒泡。
+            if (std::string(error.what()).find("active KV snapshot full page is not stable") ==
+                std::string::npos) {
+                abort_active_capture(transaction);
+                transaction.published = true;
+                throw;
+            }
+            abort_active_capture(transaction);
+            return abort();
         } catch (...) {
             abort_active_capture(transaction);
             transaction.published = true;

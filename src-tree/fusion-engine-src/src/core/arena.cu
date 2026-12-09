@@ -2,6 +2,8 @@
 
 #include <cuda_runtime.h>
 #include <cstdlib>
+#include <atomic>
+#include <cstring>
 
 #if defined(_WIN32) && defined(NINFER_D3D12_RESIDENCY) && NINFER_D3D12_RESIDENCY
 #    define NINFER_WDDM_RESIDENCY 1
@@ -97,6 +99,26 @@ std::vector<D3D12ResidentHeap> g_resident_heaps;
 constexpr UINT64 kDwmScanoutFloor          = 512ULL * 1024ULL * 1024ULL;
 constexpr DWORD kResidencyWaitMilliseconds = 10000;
 
+// 2026-12-09 route-1 step 0: per-arena decision log, NINFER_D3D12_ARENA_LOG=1 (default off).
+// Pure observation: every guard and fallback stays exactly as it was.
+std::atomic<unsigned> g_arena_log_seq{0};
+
+bool arena_log_enabled() {
+    const char* flag = std::getenv("NINFER_D3D12_ARENA_LOG");
+    return flag != nullptr && std::strcmp(flag, "1") == 0;
+}
+
+void log_arena_decision(unsigned seq, std::size_t cap, unsigned long long current_usage,
+                        unsigned long long usable, unsigned long long budget, long create_hr,
+                        long resident_hr, const char* outcome) {
+    std::fprintf(stderr,
+                 "[d3d12-arena] tag=arena#%u cap=%zu cur=%llu usable=%llu budget=%llu "
+                 "create=0x%08lX resident=0x%08lX outcome=%s\n",
+                 seq, cap, current_usage, usable, budget,
+                 static_cast<unsigned long>(create_hr), static_cast<unsigned long>(resident_hr),
+                 outcome);
+}
+
 void release_mapping(void* pointer, cudaExternalMemory_t memory) noexcept {
     if (pointer != nullptr) { (void)cudaFree(pointer); }
     if (memory != nullptr) { (void)cudaDestroyExternalMemory(memory); }
@@ -107,8 +129,25 @@ void release_mapping(void* pointer, cudaExternalMemory_t memory) noexcept {
 // maximum priority and denied over-budget paging, and imported into CUDA. Any failure returns
 // null and leaves the CUDA context clean, so the caller falls back to cudaMalloc.
 void* allocate_resident_heap(std::size_t capacity_bytes) {
+    const bool arena_log      = arena_log_enabled();
+    const unsigned arena_seq  = arena_log ? ++g_arena_log_seq : 0U;
+    unsigned long long log_current = 0;
+    unsigned long long log_usable  = 0;
+    unsigned long long log_budget  = 0;
+    long log_create                = S_OK;
+    long log_resident              = S_OK;
+    const auto emit                = [&](const char* outcome) {
+        if (arena_log) {
+            log_arena_decision(arena_seq, capacity_bytes, log_current, log_usable, log_budget,
+                               log_create, log_resident, outcome);
+        }
+    };
+
     D3D12ResidentHeap heap;
-    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&heap.factory)))) { return nullptr; }
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&heap.factory)))) {
+        emit("precheck-fail");
+        return nullptr;
+    }
 
     int device_id = 0;
     cudaDeviceProp properties{};
@@ -129,12 +168,16 @@ void* allocate_resident_heap(std::size_t capacity_bytes) {
             break;
         }
     }
-    if (!heap.adapter) { return nullptr; }
+    if (!heap.adapter) {
+        emit("precheck-fail");
+        return nullptr;
+    }
 
     Microsoft::WRL::ComPtr<ID3D12Device> base_device;
     if (FAILED(D3D12CreateDevice(heap.adapter.Get(), D3D_FEATURE_LEVEL_11_0,
                                  IID_PPV_ARGS(&base_device))) ||
         FAILED(base_device.As(&heap.device))) {
+        emit("precheck-fail");
         return nullptr;
     }
 
@@ -148,13 +191,18 @@ void* allocate_resident_heap(std::size_t capacity_bytes) {
         const UINT64 usable = adapter_description.DedicatedVideoMemory > kDwmScanoutFloor
                                   ? adapter_description.DedicatedVideoMemory - kDwmScanoutFloor
                                   : 0;
+        log_usable = static_cast<unsigned long long>(usable);
         Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
         DXGI_QUERY_VIDEO_MEMORY_INFO memory_info{};
         if (SUCCEEDED(heap.adapter.As(&adapter3)) &&
             SUCCEEDED(
-                adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory_info)) &&
-            memory_info.CurrentUsage + heap_bytes > usable) {
-            return nullptr;
+                adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory_info))) {
+            log_current = static_cast<unsigned long long>(memory_info.CurrentUsage);
+            log_budget  = static_cast<unsigned long long>(memory_info.Budget);
+            if (memory_info.CurrentUsage + heap_bytes > memory_info.Budget) {
+                emit("reject-budget");
+                return nullptr;
+            }
         }
     }
 
@@ -165,31 +213,47 @@ void* allocate_resident_heap(std::size_t capacity_bytes) {
     description.Properties.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
     description.Alignment                       = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
     description.Flags                           = D3D12_HEAP_FLAG_SHARED;
-    if (FAILED(heap.device->CreateHeap(&description, IID_PPV_ARGS(&heap.heap)))) { return nullptr; }
+    log_create = heap.device->CreateHeap(&description, IID_PPV_ARGS(&heap.heap));
+    if (FAILED(log_create)) {
+        emit("createheap-fail");
+        return nullptr;
+    }
 
     ID3D12Pageable* pageable                = heap.heap.Get();
     const D3D12_RESIDENCY_PRIORITY priority = D3D12_RESIDENCY_PRIORITY_MAXIMUM;
     (void)heap.device->SetResidencyPriority(1, &pageable, &priority);
-    if (FAILED(heap.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&heap.fence))) ||
-        FAILED(heap.device->EnqueueMakeResident(D3D12_RESIDENCY_FLAG_DENY_OVERBUDGET, 1, &pageable,
-                                                heap.fence.Get(), 1))) {
+    if (FAILED(heap.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&heap.fence)))) {
+        emit("fence-fail");
+        return nullptr;
+    }
+    log_resident = heap.device->EnqueueMakeResident(D3D12_RESIDENCY_FLAG_DENY_OVERBUDGET, 1,
+                                                    &pageable, heap.fence.Get(), 1);
+    if (FAILED(log_resident)) {
+        emit("makeresident-fail");
         return nullptr;
     }
     // Residency completes asynchronously; touching the heap before the fence signals would write
     // into pages that are not yet backed.
     if (heap.fence->GetCompletedValue() < 1) {
         HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (event == nullptr) { return nullptr; }
+        if (event == nullptr) {
+            emit("wait-fail");
+            return nullptr;
+        }
         const bool resident =
             SUCCEEDED(heap.fence->SetEventOnCompletion(1, event)) &&
             WaitForSingleObject(event, kResidencyWaitMilliseconds) == WAIT_OBJECT_0;
         CloseHandle(event);
-        if (!resident) { return nullptr; }
+        if (!resident) {
+            emit("resident-timeout");
+            return nullptr;
+        }
     }
 
     HANDLE shared = nullptr;
     if (FAILED(heap.device->CreateSharedHandle(heap.heap.Get(), nullptr, GENERIC_ALL, nullptr,
                                                &shared))) {
+        emit("sharedhandle-fail");
         return nullptr;
     }
     cudaExternalMemoryHandleDesc handle{};
@@ -201,6 +265,7 @@ void* allocate_resident_heap(std::size_t capacity_bytes) {
     CloseHandle(shared);
     if (imported != cudaSuccess) {
         (void)cudaGetLastError();
+        emit("import-fail");
         return nullptr;
     }
 
@@ -211,6 +276,7 @@ void* allocate_resident_heap(std::size_t capacity_bytes) {
     void* pointer = nullptr;
     if (cudaExternalMemoryGetMappedBuffer(&pointer, heap.memory, &buffer) != cudaSuccess) {
         release_mapping(nullptr, heap.memory);
+        emit("map-fail");
         return nullptr;
     }
 
@@ -239,12 +305,14 @@ void* allocate_resident_heap(std::size_t capacity_bytes) {
                      "using cudaMalloc\n",
                      capacity_bytes);
         release_mapping(pointer, heap.memory);
+        emit("readback-fail");
         return nullptr;
     }
 
     heap.pointer = pointer;
     std::lock_guard lock(g_resident_heaps_mutex);
     g_resident_heaps.push_back(std::move(heap));
+    emit("imported");
     return pointer;
 }
 #endif

@@ -334,7 +334,7 @@ MODEL_BUNDLES = {
     "q2lynn": {"kv": "rk8v4",    "kvcap": "80k",   "graph": "64",  "vision": "overlay",
                "arith": "on",   # 86,016 的实测口径即 arith=on；无 arith 时上限止步 96,304
                "note": "现役定稿（冻结基准）；2026-11-07 现行口径：arith=on 上限 86,016（实测 READY slack 63.5；90,112 FATAL）；无 arith 的旧上限 58,368（2026-10-30 独显口径）仅作历史参考"},
-    "swift":  {"kv": "rk8v4",    "kvcap": "120k",   "graph": "64",  "vision": "overlay",
+    "swift":  {"kv": "rk8v4",    "kvcap": "115.2k", "graph": "64",  "vision": "overlay",
                "arith": "on",   # 124k 必须 arith：100k 无 arith 实测即 FATAL（3486.6 > 3433）
                "note": "核显实测：126,976 READY，graph 64 可用（旧注『必须 192』2026-11-14 复测作废）；"
                        "512-token 同口径：struct 161.4（接受率 73%，六臂最高）/ prose 121.6 / conv 118.2 tok/s；"
@@ -446,9 +446,10 @@ KVWINDOW_OPTIONS = {
     "64k":   ("窗口：65,536", []),
     "80k":   ("窗口：81,920（= 80k 池上限）", []),
     "128k":  ("窗口：131,072（需 ≥120k 池）", []),
+    "120k":  ("窗口：122,880（路线2 生产 · 与 S2 台账一致）", []),
 }
 # 真源：窗口档 -> token（_kvwindow_env 与池帽豁免共用；禁止再写第二份字典——TELE 2026-11-18 条件①）
-KVWINDOW_TOKENS = {"32k": 32768, "64k": 65536, "80k": 81920, "128k": 131072}
+KVWINDOW_TOKENS = {"32k": 32768, "64k": 65536, "80k": 81920, "128k": 131072, "120k": 122880}
 
 # KV 检索量（2026-11-14 新增维度，NINFER_KV_RETRIEVE）。
 #   语义：**每个 prefill chunk** 从 host 侧 KV 恢复多少块到 device（不是总量）。
@@ -461,6 +462,7 @@ RETRIEVE_OPTIONS = {
     "32k":  ("检索量：32,768（512 块/轮）", []),
     "64k":  ("检索量：65,536（1,024 块/轮 · 超池增量 prefill 提速）", []),
     "120k": ("检索量：120,000（名义 1,875 块/轮 · ★默认 · 压力区解除恢复截断）", []),
+    "122880": ("检索量：122,880（1,920 块/轮 · 路线2 生产 · 与 S2 台账一致）", []),
 }
 
 
@@ -605,6 +607,7 @@ KVCAP_OPTIONS = {
     "104k":   ("106,496 · 需 arith", ["--kv-capacity", "106496"]),
     "108k":   ("110,592 · 需 arith · 超池答案unverified", ["--kv-capacity", "110592"]),
     "112k":   ("114,688 · 需 arith", ["--kv-capacity", "114688"]),
+    "115.2k": ("115.2k · ★S15-MTP 路线2 生产档（1,800 页 · 224K 12/12@222s）", ["--kv-capacity", "115200"]),
     "116k":   ("118,784 · 需 arith（全卡剩 16 MiB）", ["--kv-capacity", "118784"]),
     "120k":   ("122,880 · 需 arith（【口径 2026-11-07，未复测】全卡剩 36 MiB）", ["--kv-capacity", "122880"]),
     "124k":   ("126,976 · ★S15-MTP 上限（全卡剩 14 MiB · 刀尖）", ["--kv-capacity", "126976"]),
@@ -1064,8 +1067,9 @@ PRESET_PROFILES = {
         vision="overlay", spec="d5", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
-    "② SWIFT · MTP k3（大池 120k · struct 161.4）": dict(
-        DEFAULTS, model="swift", kv="rk8v4", kvcap="120k", graph="64",
+    "② SWIFT · MTP k3（大池 115.2k · struct 161.4）": dict(
+        DEFAULTS, model="swift", kv="rk8v4", kvcap="115.2k", graph="64",
+        kvwindow="120k", retrieve="122880",
         vision="overlay", spec="k3", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
@@ -1099,9 +1103,9 @@ PRESET_PROFILES = {
 # 2026-11-25（用户批·乙）：实验预设。与②逐项相同，唯一差别在下方 PRESET_ENV 里
 #   注入 NINFER_KV_REUSE_HOSTBACKED=0（禁用超池 host-backed 复用）。
 #   用途：隔离"锚/复用"实验变量。日常请用②——本档会让超池请求必然退回 Root 全量重算。
-_EXP_NO_HOSTBACKED = "⑦ 实验 · 禁用超池复用（基于② · MTP k3 120k）"
+_EXP_NO_HOSTBACKED = "⑦ 实验 · 禁用超池复用（基于② · MTP k3 115.2k）"
 PRESET_PROFILES[_EXP_NO_HOSTBACKED] = dict(
-    PRESET_PROFILES["② SWIFT · MTP k3（大池 120k · struct 161.4）"]
+    PRESET_PROFILES["② SWIFT · MTP k3（大池 115.2k · struct 161.4）"]
 )
 
 # ---------------------------------------------------------------
@@ -1113,7 +1117,16 @@ PRESET_ENV = {
     # 六档统一：v2.1 多批 in-flight 深度（挂账 46，实测 10+ 轮零降速）。
     # 预设名必须与 PRESET_PROFILES 的键逐字一致（下拉按名匹配）。
     "① SWIFT · DFlash2 d5（默认主力 · 80k · struct 196.7）": {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
-    "② SWIFT · MTP k3（大池 120k · struct 161.4）":          {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
+    "② SWIFT · MTP k3（大池 115.2k · struct 161.4）": {
+        "NINFER_ASYNC_DEMOTE_DEPTH": "2",
+        # 路线2 生产档：与 rescue_v2_s2 / d3d12_l3 启动台账逐字一致（窗口/检索/超池/空串三件）
+        "NINFER_KV_WINDOW": "122880",
+        "NINFER_KV_RETRIEVE": "122880",
+        "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",
+        "NINFER_TERNARY_KVMEM_CONSUME_OFF": "",
+        "NINFER_TERNARY_KVMEM_SKIP_SYNC": "",
+        "NINFER_DEMOTE_PROFILE": "",
+    },
     "③ GSQ · DFlash2 d5（80k · struct 183.7）":              {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
     "④ GSQ · MTP k3（大池 120k · struct 141.6）":            {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
     "⑤ Coder390 · MTP k3（80k · struct 149.5）":             {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
@@ -1121,9 +1134,16 @@ PRESET_ENV = {
     # 2026-10-19 注：DEPTH 已是 GUI 独立维度（"异步深度(批)"，默认 2）。经 env_for_launch 时 combo
     # 后于本表注入 ⇒ GUI 选择覆盖上表；本表仅在"不经 GUI 的 preset 直载路径"上兜底为 2。
     # 2026-11-25（乙）：实验档——禁用超池 host-backed 复用。KV_ENV 默认 1，本档覆盖为 0。
-    "⑦ 实验 · 禁用超池复用（基于② · MTP k3 120k）": {
+    "⑦ 实验 · 禁用超池复用（基于② · MTP k3 115.2k）": {
         "NINFER_ASYNC_DEMOTE_DEPTH": "2",
         "NINFER_KV_REUSE_HOSTBACKED": "0",
+        # 与②保持“唯一差别=host-backed”不变式（2026-12-09 路线2参数同步）
+        "NINFER_KV_WINDOW": "122880",
+        "NINFER_KV_RETRIEVE": "122880",
+        "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",
+        "NINFER_TERNARY_KVMEM_CONSUME_OFF": "",
+        "NINFER_TERNARY_KVMEM_SKIP_SYNC": "",
+        "NINFER_DEMOTE_PROFILE": "",
     },
 }
 
@@ -1629,7 +1649,8 @@ def _kvwindow_env(combo):
     #   说明「每轮多搬」在大 prompt 下占优；win//2 是把这条外推到各池档的推导值，
     #   32k 仍是唯一有实测背书的档位，保留给对照。
     _ret = str((combo or {}).get("retrieve", "auto"))
-    _ret_tokens = {"8k": 8192, "32k": 32768, "64k": 65536, "120k": 120000}.get(_ret)
+    _ret_tokens = {"8k": 8192, "32k": 32768, "64k": 65536, "120k": 120000,
+                   "122880": 122880}.get(_ret)
     if _ret == "auto":                           # 2026-11-27 补码落地：跟随 win/2
         _ret_tokens = min(65536, max(8192, win // 2))
     elif _ret_tokens is None:                    # 未知值保持旧回退

@@ -126,7 +126,11 @@ def is_diag_noise(line):
             or line.startswith("[ninfer] mask hidden:")
             or line.startswith("[ninfer] demote-other short:")
             or line.startswith("[ninfer] trim:")
-            or line.startswith("[ninfer] probe-drop:"))
+            or line.startswith("[ninfer] probe-drop:")
+            # 2026-12-10：`[diag] commit / commit_total_us / out-policy / slot-leak / kv bind`
+            #   实测 66,819 / 66,819 / 64,692 / 34,905 / 1,695 行（01:53-03:14 一段），
+            #   是窗口里真正打断 SELECT/ring retrieve 段压缩的元凶；只进 .gz。
+            or line.startswith("[diag]"))
 
 
 def is_window_noise(line):
@@ -134,8 +138,16 @@ def is_window_noise(line):
 
     与 is_diag_noise 分开的原因：这些行在窗口是刷屏主力，但判据要数它们的次数
     （如 pressure budget widened 是"超池"判据的现场行），所以不能一并降级成"只进 gz"。
+
+    2026-12-10 补 `[ninfer] ensure profile` + `[ninfer] ring retrieve`：
+    前者是纯心跳，后者是每 chunk 的页恢复流水；两者都会走 else 分支并 flush_sel()，
+    把 ring retrieve / SELECT 的连续段切成 1-2 条，导致"同段首末"退化成逐条显示。
+    ring retrieve 仍完整进 .gz（判据要看 restored 时从 .gz 取）。
     """
-    return is_diag_noise(line) or line.startswith("[ring] pressure budget widened:")
+    return (is_diag_noise(line)
+            or line.startswith("[ring] pressure budget widened:")
+            or line.startswith("[ninfer] ensure profile")
+            or line.startswith("[ninfer] ring retrieve:"))
 
 
 def is_harvest_note(line):
@@ -414,18 +426,19 @@ def main(argv):
             elif is_select(text) or is_harvest_note(text):
                 sel_buf.append(text)         # SELECT / harvest 告警：同段攒着，段末只留首末
             else:
-                flush_sel()
-                # 2026-11-28 通用兜底：非业务行在窗口最多 WINDOW_REPEAT_CAP 行，
-                #   之后每 WINDOW_REPEAT_NOTE_EVERY 行提示一次。新增打印源无需再登记白名单。
+                # 2026-12-10：只有"真的显示"的行才 flush_sel()；被隐藏/超频次的行不打断
+                #   SELECT/harvest 段——否则任意新高频打印源都会把段压缩打碎（本次 [diag] 事故）。
                 if is_business_line(text):
+                    flush_sel()
                     emit(text)
                 else:
                     _k = pattern_key(text)
                     _n = win_counts.get(_k, 0) + 1
                     win_counts[_k] = _n
                     if _n <= WINDOW_REPEAT_CAP:
+                        flush_sel()
                         emit(text)
-                    elif _n % WINDOW_REPEAT_NOTE_EVERY == 0:
+                    elif _n % WINDOW_REPEAT_NOTE_EVERY == 0 and not sel_buf:
                         emit("    ... [同一模式第 %d 次，窗口限流中]\n" % _n)
         if log_mode == "full":
             try:

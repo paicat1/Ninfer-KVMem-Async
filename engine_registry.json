@@ -1,18 +1,18 @@
 [
   {
-    "label": "★★★现役 · B 计划件（5CB1340D · 20261127 · lineinfo OFF）",
-    "path": "J:\\ninfer-kvmem\\build-out\\build-1208a\\apps\\ninfer-serve.exe",
+    "label": "★★★现役 · A03182D0（20261209 · probe-drop 门控 + arena 日志）",
+    "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
     "tags": [
       "现役",
-      "B计划",
-      "5CB1340D",
-      "lineinfo-OFF"
+      "A03182D0",
+      "probe-drop门控",
+      "arena日志"
     ],
-    "note": "2026-11-27 BUILD-EXIT=0 09:35，ARCH-GATE OK；sha16 5CB1340D6D47CEFA，691,578,880 B。配方：关 -lineinfo（NINFER_DEVICE_LINEINFO=OFF）+ /Brepro。行为判据：p0 冷池 120K 169–178 s（三发）、池满二次 273.3 s，均 ALL3_PASS；p2 观测 a 过 / b 丢尾。TWICE 按 B 计划不适用（单 TU 双编 Δ550 B，ptxas 内部）；sha 锁定 + 双份归档见 BUILD_LEDGER。",
+    "note": "2026-12-09 19:15 部署至现役位。sha16 A03182D04738CF44，691,492,352 B；base_commit 4a41ac5，context.cpp 快照 613a4313c3dc8de8（#61 C 段：probe-drop 打印门控，未设 NINFER_PROBE_DROP_LOG 时打印行为与旧件一致，同源对照 C-SB-g1 差 ≤0.4ms/轮；arena 4a41ac5 决策日志默认静默）。#63 已登记治理基线在役件；#67-R2 两臂采集使用本件。换代链：5CB1340D（11-27 B 计划）→ 108016D2（12-06 500 修复）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15 起）。",
     "status": "生产",
-    "added": "2026-11-27",
+    "added": "2026-12-09",
     "replaced_by": "",
-    "preset": "①②"
+    "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"
   },
   {
     "label": "已归档 · 2026-11-23 现役（8E437B71 · 已被 B 计划件取代）",
@@ -26,7 +26,7 @@
     "status": "已归档",
     "added": "2026-11-23",
     "replaced_by": "",
-    "preset": "①②"
+    "preset": ""
   },
   {
     "label": "候选 · pair A（8A8E7FFE · 同配方另一次构建）",

@@ -5,15 +5,15 @@
 零外部依赖（仅 Python 自带 tkinter / urllib / json / subprocess）。
 
 对照施工方案：
-  · S1 起服：当前默认 = SWIFT + DFlash2 d5（以 DEFAULTS / PRESET ② 为准；MTP k3 是 MTP 头甜点）；
+  · S1 起服：当前默认 = SWIFT + MTP k3 @115.2k（= PRESET ② 路线2 生产档；DFlash2 d5 @80k 保留为速度基线）；
     构造出的参数以 build_command 为准，预览显示的是 env_for_launch 的实际注入值。
   · S2 就绪判据：判活必须真发请求（/v1/models 200 ≠ 能服务）
   · 参数铁律：KVMem 环境变量自动注入；--max-shared-prefixes 1（2026-11-24 起，原 0）/ --max-concurrency 1 强制
 
 版本：v1（覆盖起服 + 自检/就绪自测）。
-沿革补：DFlash2 档位 d1-d15（与 MTP 互斥联动）。2026-11-08 起两模型均为双头件
+沿革补：DFlash2 档位 d1-d15（与 MTP 互斥联动）。2026-11-08 起三模型均为双头件
       （MTP + DFlash2 同一文件，--spec 选头），spec=d* 自动套 <model>_dflash2 档并强制
-      arith=on：C390-DF2 上限 40,960 / S15-DF2 上限 90,112（graph64 口径）。
+      arith=on：C390-DF2 上限 40,960 / S15-DF2 与 GSQ-DF2 上限 90,112（graph64 口径）。
 沿革：本文件最初为前序 Bonsai 线所写；2026-10-09（P0）迁移到 Coder390，2026-10-10 按用户裁决
       清除全部 Bonsai 口径（档位 / 脚本 / UI 文本），本线不再保留任何 Bonsai 引用。
 
@@ -55,9 +55,11 @@ ENGINE_DIR  = os.path.dirname(ENGINE)
 #   现改为谱系末端件（MANIFEST 末端、与在役 sha 322A972D 同件）。
 # 2026-10-17 恢复：本行原指向 engine\self-built-20261008\ninfer-serve.exe；该文件被误删后我先改成谱系件，
 #   但**正确修法是恢复文件**（已用同 sha 的 lineage\G2_default_depth1.exe 逐字节拷回）⇒ 指针一并改回原路径，行为不变。
-# 2026-11-27（乙）：指向 B 计划件。ENGINE_SELF 是历史锚——下拉来源是 registry（见 L71-75 在案结论：
-#   ENGINE_OPTIONS 已删、实际下拉 = engine_registry），此处改指向不改变任何起服行为。
-ENGINE_SELF = os.path.join(ROOT, "build-out", "build-1208b", "apps", "ninfer-serve.exe")   # 在役 A3D3E72AED46B913
+# 2026-11-27（乙）：曾指向 B 计划件。
+# 2026-12-09（#68-R，用户令"更新启动器，我自己启服"）：改指现役位 engine\self-built-20261008\ninfer-serve.exe
+#   （A03182D04738CF44，#61 件，#63 已登记治理基线在役）；build-1208b 实件为 108016D2（12-06 旧件）。
+#   换代链：108016D2（12-06）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15 起）。
+ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 A03182D04738CF44
 # 2026-10-31：16 个 DLL（libcurl/z/cublas/avcodec…）只在 self-built-20261008\；lineage\ 件零 DLL。
 # 启动器直跑 lineage\*.exe 时必须把 DLL 目录放进 PATH，否则加载器报 libcurl.dll / z.dll 缺失。
 DLL_DIR = os.path.join(ROOT, "engine", "self-built-20261008")
@@ -94,14 +96,13 @@ def _registry_seed():
     #  ③ label/时间/大小等冗长实况不再拼进下拉（见 engine_display），选中件实况在状态行展示。
     _VARIANTS = os.path.join(ROOT, "engine", "variants")
     return [
-        {"label": "★★★现役 · 刀5 懒打分 + fail-closed（AAFAB275 · 20261122）",
+        {"label": "★★★现役 · A03182D0（20261209 · probe-drop 门控 + arena 日志）",
          "path": ENGINE_SELF,
-         "tags": ["生产", "刀5", "懒跳过", "fail-closed"],
-         "note": "现役件（2026-11-22 编，sha16 AAFAB275AB8AD48B，1,333,798,400 B）：含 C7 刀5 懒打分"
-                 "（NINFER_C7_LAZY_SCORE=1 + NINFER_C7_LAZY_POOL_BLOCKS=池页数）与 fail-closed（漏配池页数⇒退回旧版行为，不会静默零打分）。"
-                 "实测（池 110,592 = 108K 档）：120K prompt 关格 493.5s → 本件 269.6s（1.83×）；122,880（真 120K 档）未验证；24K：29.5s → 14.0s；多轮追加 2.4-3.0s；池满第二次大请求约 912.9s（该场景压力门必然工作，无提速）。"
-                 "J4 召回 ZX-7001 PASS。",
-         "status": "生产", "added": "2026-11-22", "replaced_by": "", "preset": ""},
+         "tags": ["现役", "A03182D0", "probe-drop门控", "arena日志"],
+         "note": "2026-12-09 19:15 部署至现役位。sha16 A03182D04738CF44，691,492,352 B；base_commit 4a41ac5。"
+                 "换代链：5CB1340D（11-27 B 计划）→ 108016D2（12-06 500 修复）→ E73A1558（12-09 11:36）→ A03182D0。",
+         "status": "生产", "added": "2026-12-09", "replaced_by": "",
+         "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"},
         {"label": "★offi · 官方链 14.44 + 符号（判决件 · 20261019）",
          "path": os.path.join(ROOT, "engine", "lineage", "ninfer-serve-RC3.exe"),
          "tags": ["判决件", "官方链", "符号", "384×sm_120a"],
@@ -176,7 +177,8 @@ MODEL       = os.path.join(ROOT, "models", "Qwen3.8-27B-Coder390-MTP+DFlash2.nin
 # 模型档（2026-10-10 用户裁决新增）
 #   WHY: GUI 必须能切模型。否则"要用视觉就得换官方版"这条只能靠 bat 实现，
 #        而实际上没人用 bat，全在启动器上选 —— 那样 vision 就是死功能。
-#   iq4nl    : 自转 MTP 头（gguf_iq4_nl，239 MB）—— ★定稿；**无 vision 组件**
+#   ⚠ 以下为历史档位说明（iq4nl/iq4nlvis/q8mtp/orig 均已从下拉移除；当前只有 q2lynn/swift/gsq）：
+#   iq4nl    : 自转 MTP 头（gguf_iq4_nl，239 MB）—— 历史定稿；**无 vision 组件**
 #   iq4nlvis : ★iq4_nl 骨架 + 官方视觉塔（graft_vision.py 嫁接，2026-10-10 晚）
 #              = 唯一"小 MTP 头 + 有视觉"的组合件；视觉塔 282 MiB，
 #              整体比官方 Q8MTP 版小 202.5 MiB（差额正是 MTP 头 q8_0 -> iq4_nl）；
@@ -194,14 +196,14 @@ MODEL       = os.path.join(ROOT, "models", "Qwen3.8-27B-Coder390-MTP+DFlash2.nin
 #   iq4nl    = Coder390 · iq4_nl 头 · 无视觉（vision off 对照）
 #   swift    = swift15_iq3s_mtp.ninfer（GSQ-RCO IQ3_S · 11.3 GiB 上卡 · 含视觉塔+MTP）
 #              实测：载入 ~9s、方言 gguf_blocks_v1 可载；65,536@rk8v4 free 727.9 MiB、
-#              65,536@nvfp4 free 1.09 GiB、57,344@int8 free 482.6 MiB（起服须 -Graph 192，64 会告警）
+#              65,536@nvfp4 free 1.09 GiB、57,344@int8 free 482.6 MiB（2026-11-14 复测 graph 64 可用；旧注「须 -Graph 192」作废）
 #   iq4nlvis = Coder390 · iq4_nl + 视觉塔（嫁接件）
 MODEL_OPTIONS = {
     "q2lynn":   ("★★Coder390 · 主Q2LynnStyle-3.89bpw · MTP-iq4_nl · 视觉bf16+gq · 12.3GiB", []),
-    "swift":    ("Swift1.5 · 主IQ3_S-GSQ-RCO · MTP-iq3_s系混合 · 视觉bf16+gq · 11.3GiB（★默认主力）", []),
+    "swift":    ("Swift1.5 · 主IQ3_S-GSQ-RCO · MTP-iq3_s系混合 · 视觉bf16+gq · 11.3GiB（★默认模型）", []),
     # 2026-11-08：GSQ-RCO IQ3_S 转正。原版底座（无微调），MTP 与主权重同源，
     # 实测池与速度均优于/持平两个微调件，见 MODEL_BUNDLES 的 note。
-    "gsq":      ("★★GSQ-RCO IQ3_S · 原版底座 · 池124K/88K · DF2 最快 202.6 · MTP 64.3% 接受", []),
+    "gsq":      ("★★GSQ-RCO IQ3_S · 原版底座 · 池124K/88K · DF2 183.7 · MTP 141.6（512-token 口径）", []),
     # 2026-10-31：iq4nlvis 已删——与 q2lynn/iq4nl 同文件，DEFAULTS vision=off 让它实际"关视觉"，
     # 名字叫视觉塔却名不副实、且与 iq4nl 完全重复。视觉=q2lynn 已覆盖，无视觉=iq4nl 已覆盖。
     # 2026-10-31 用户令：BONSAI（件未下载）与 q8mtp（三项全负、池上限 50,000）已从下拉移除；
@@ -333,11 +335,11 @@ MODEL_BUNDLES = {
                             "旧 66-token 单题的 202.6 不可横比。"},
     "q2lynn": {"kv": "rk8v4",    "kvcap": "80k",   "graph": "64",  "vision": "overlay",
                "arith": "on",   # 86,016 的实测口径即 arith=on；无 arith 时上限止步 96,304
-               "note": "现役定稿（冻结基准）；2026-11-07 现行口径：arith=on 上限 86,016（实测 READY slack 63.5；90,112 FATAL）；无 arith 的旧上限 58,368（2026-10-30 独显口径）仅作历史参考"},
+               "note": "冻结基准（不再作为默认主力）；2026-11-07 现行口径：arith=on 上限 86,016（实测 READY slack 63.5；90,112 FATAL）；无 arith 的旧上限 58,368（2026-10-30 独显口径）仅作历史参考"},
     "swift":  {"kv": "rk8v4",    "kvcap": "115.2k", "graph": "64",  "vision": "overlay",
                "arith": "on",   # 124k 必须 arith：100k 无 arith 实测即 FATAL（3486.6 > 3433）
                "note": "核显实测：126,976 READY，graph 64 可用（旧注『必须 192』2026-11-14 复测作废）；"
-                       "512-token 同口径：struct 161.4（接受率 73%，六臂最高）/ prose 121.6 / conv 118.2 tok/s；"
+                       "512-token 同口径：struct 161.4（接受率 73%，MTP 头最高；同池 DFlash2 d5=196.7 更快）/ prose 121.6 / conv 118.2 tok/s；"
                        "int8 档池取 57,344–61,440"},
     # swift_dflash2 非 GUI 模型档，由 spec=d* 联动套用（2026-11-04 §203）：
     # 2026-11-06 修 BUG：kvcap 必须是 KVCAP_OPTIONS 的**键**（"16k"），不是 token 数。
@@ -380,12 +382,12 @@ PORT_DEFAULT = 8094
 # tee 需要“带控制台”的 python.exe（GUI 以 pythonw 运行，用它起 tee 会得空白窗口）
 PYTHON_EXE = sys.executable.replace("pythonw.exe", "python.exe").replace("pythonw", "python")
 
-# 池 token 数（= config 里的 --kv-capacity）。硬约束 = 单请求的【prompt_tokens + 输出(max_tokens) ≤ 池】：
-# 超过则 (a) 未开止血 → worker 崩且不自愈；或 (b) 开了 --kv-lease-growth（旧 E5 止血）→ 被静默截断(finish_reason=length、
-# 内容像正常但只有半截)。--default-max-tokens 只是服务端默认上限，不是硬约束。
-# ⚠️ 2026-10-10 夜测定案（构建史 §三·十五，双环境收敛）：growth 在深超池构型下不止截"超池部分"——
-#    租约窗口(~4,096)无法扩充时输出被砍在 ~4,037-4,071（bounded completion），与 max_tokens/tb 无关
-#    ⇒ DSH 撞墙直接根因，已从 "on" 定稿档移除（官方 README:218：超池要保住输出 → 不要开 growth）。
+# 池 token 数（= config 里的 --kv-capacity）。池外部分由 KVMem 环下沉 host，不是"prompt+输出必须 ≤ 池"：
+#   生产档 115,200（1,800 页）+ 引擎 overpool 230,400 ⇒ 224,874 token prompt 实测完成（12/12 针全过，
+#   构建史 §273 / work/data/20261209_kvprobe/csd224）。超过 overpool 才会失败或丢中段；
+#   引擎对 prompt>pool 每 30s 打一条 warning，明示"答案需按未验证对待"。
+# ⚠️ 旧口径（2026-10-10，growth 时代）"超池必截断/worker 崩"已作废：growth 判死并移除；
+#    现行安全阀是 hemostat=on + host-backed/overpool。--default-max-tokens 仍只是服务端默认上限。
 # P1b (2026-10-09) 定稿值 = 40960；★2026-10-11 00:11 池上限标定（growth OFF）：65,536 缺 378 MiB、
 #   57,344 差 17.3 MiB（临界）、55,296（864 页）当晚成功（free 534.4 MiB），
 #   55K + 视觉（iq4nlvis + --vision-cpu）同样成功（free 490.4 MiB）。
@@ -395,8 +397,8 @@ PYTHON_EXE = sys.executable.replace("pythonw.exe", "python.exe").replace("python
 #   ⚠️ 池 < 逻辑上下文（--max-context 262144）是**设计如此**：池外的页由 KVMem 环下沉到 host
 #   （--host-kv-mib 16384）；实测 20,203 tokens prompt 检索答案正确（ring retrieve restored=128）。
 # 2026-11-08: 原为硬编码 51200（旧定稿池），会在 maxout 校验里误报"超过池"。
-# 改为按当前选中的 kvcap 档实时取值；解析不出时回退 51200。
-KV_POOL_TOKENS_FALLBACK = 51200
+# 改为按当前选中的 kvcap 档实时取值；解析不出时回退生产默认 115,200。
+KV_POOL_TOKENS_FALLBACK = 115200
 
 
 # KVMem 六开关：缺一 = 起得来但静默答错（缓存命中率高、中段答错、零报错）。GUI 内固定注入。
@@ -409,16 +411,21 @@ KV_POOL_TOKENS_FALLBACK = 51200
 # 2026-11-14 修：以下三项经 7 次实测（evidence/repro/kv_window_matrix_28k_80k.md）确认有误
 #   WINDOW 32768 → 工作窗口只有 512 块；RETRIEVE 8192 → 52K prompt prefill 只剩 141；
 #   SCORE_BUDGET 此前根本没注入，引擎自带 32768 默认，同样锁在 512 块。
-#   现在 WINDOW 由 kvwindow 维度覆盖（auto = 池容量），SCORE_BUDGET 恒 ≥ 131072，RETRIEVE 由 retrieve 维度决定（当前默认 120k）。
-#   2026-11-27（乙案）：默认 RETRIEVE 已升 120,000（生效点在 DEFAULTS + L1617 映射）；上面 32,768 是历史值。
+#   现在 WINDOW 由 kvwindow 维度覆盖，SCORE_BUDGET 恒 ≥ 131072，RETRIEVE 由 retrieve 维度决定（当前默认 122,880）。
+#   2026-12-09（路线2 生产档）：默认 = 115.2k 池 / 122,880 窗口 / 122,880 检索（= PRESET ②）；
+#   2026-11-27 的 120,000 保留为「120k」档（池更小时压力区封顶更早）。
 KV_ENV = {
-    "NINFER_KV_WINDOW":          "81920",     # 默认 80k 池；GUI 会由 kvwindow 维度覆盖
+    "NINFER_KV_WINDOW":          "122880",    # 生产默认（115.2k 池 / 122,880 窗口）；GUI 由 kvwindow 维度覆盖
     "NINFER_KV_SINK":            "5120",
-    # 2026-11-27（乙案）：本表的值只在"不经 GUI 的直载路径"生效——GUI 路径由 env_for_launch 的
-    #   retrieve 维度覆盖（L1617 映射 + L1624 写入），默认档见 DEFAULTS["retrieve"]。
-    #   池 1,920 页前提下：GUI 默认 64k ⇒ 预算 min(1,024, 1,152)=1,024 页；改 120k ⇒ 压力区放宽到
-    #   min(1,875, 1,920−80−0)=1,840 页。出厂档 kvcap=80k（池 1,280 页）时放宽后的封顶是 1,200 页。
-    "NINFER_KV_RETRIEVE":        "120000",    # 乙案；GUI 维度仍可覆盖（L1621）
+    # 本表的值只在"不经 GUI 的直载路径"生效——GUI 路径由 env_for_launch 的维度覆盖，
+    #   默认档见 DEFAULTS["kvwindow"] / DEFAULTS["retrieve"]。
+    #   池 1,800 页前提下：非压力份额 = 1,800×60% = 1,080 页；压力区 = 1,800−80 = 1,720 页；
+    #   检索 122,880（1,920 块名义值）实际受这两道封顶。旧 1,920 页的 1,152/1,840 作废。
+    "NINFER_KV_RETRIEVE":        "122880",    # 路线2 生产；GUI 维度仍可覆盖
+    # 刀5 懒打分的池页数（直载路径也要给对；GUI 路径由 env_for_launch 按当前池覆盖）。
+    "NINFER_C7_LAZY_POOL_BLOCKS": "1800",
+    # 生产档 ② 另显式写 OVERPOOL_TOKENS=230400；引擎默认即 230400（2026-12-09 L3/csd224
+    #   日志 `overpool_tokens=230400`），故默认路径不写等价。CONSUME_OFF/SKIP_SYNC 空 = 不设。
     "NINFER_TERNARY_KVMEM_SCORE_BUDGET": "131072",   # 原缺省（引擎默认 32768 → 512 块）
     "NINFER_KV_RING":            "1",   # 已空转（B30 后源码零 getenv）；保留仅作历史兼容
     "NINFER_HOST_PAGEABLE":      "1",
@@ -441,12 +448,12 @@ KV_ENV = {
 #   同时是"允许 --kv-capacity < --max-context"的开关。auto = 跟随当前 KV 池容量。
 #   32k 保留作回退/对照（42K prompt 起就会丢块）。env 由 _kvwindow_env() 展开三件套。
 KVWINDOW_OPTIONS = {
-    "auto":  ("窗口：自动 = 池容量（★默认 · 推荐）", []),
+    "auto":  ("窗口：自动 = 池容量（备选 · 换池档时跟随）", []),
     "32k":   ("窗口：32,768（旧默认 · 42K 起丢块 · 仅对照）", []),
     "64k":   ("窗口：65,536", []),
     "80k":   ("窗口：81,920（= 80k 池上限）", []),
     "128k":  ("窗口：131,072（需 ≥120k 池）", []),
-    "120k":  ("窗口：122,880（路线2 生产 · 与 S2 台账一致）", []),
+    "120k":  ("窗口：122,880（★默认生产 · 路线2 / S2 台账）", []),
 }
 # 真源：窗口档 -> token（_kvwindow_env 与池帽豁免共用；禁止再写第二份字典——TELE 2026-11-18 条件①）
 KVWINDOW_TOKENS = {"32k": 32768, "64k": 65536, "80k": 81920, "128k": 131072, "120k": 122880}
@@ -455,14 +462,15 @@ KVWINDOW_TOKENS = {"32k": 32768, "64k": 65536, "80k": 81920, "128k": 131072, "12
 #   语义：**每个 prefill chunk** 从 host 侧 KV 恢复多少块到 device（不是总量）。
 #   块 = 64 token，故 32768 → 512 块/轮，日志体现为 `ring retrieve ... restored=512`。
 #   取舍：调大 ⇒ 每轮搬得多、轮数少；调小 ⇒ 每轮搬得少、轮数多。
-#   2026-11-27 同件同语料对照：默认 64k vs 120k 的冷池/池满二次差仅 Δ0.6/0.5 s；默认已改 120k。
+#   2026-11-27 同件同语料对照：64k vs 120k 的冷池/池满二次差仅 Δ0.6/0.5 s；
+#   2026-12-09 路线2 生产档把默认升到 122,880（1,920 块名义值，实际受池份额封顶）。
 RETRIEVE_OPTIONS = {
     "auto": ("检索量：自动 = 跟随窗口（win/2，下限 8,192，上限 65,536）", []),
     "8k":   ("检索量：8,192（128 块/轮 · 保守）", []),
     "32k":  ("检索量：32,768（512 块/轮）", []),
     "64k":  ("检索量：65,536（1,024 块/轮 · 超池增量 prefill 提速）", []),
-    "120k": ("检索量：120,000（名义 1,875 块/轮 · ★默认 · 压力区解除恢复截断）", []),
-    "122880": ("检索量：122,880（1,920 块/轮 · 路线2 生产 · 与 S2 台账一致）", []),
+    "120k": ("检索量：120,000（名义 1,875 块/轮 · 旧乙案档）", []),
+    "122880": ("检索量：122,880（1,920 块/轮 · ★默认生产 · 路线2 / S2 台账）", []),
 }
 
 
@@ -595,7 +603,7 @@ KVCAP_OPTIONS = {
     "55296":  ("55,296 · 贴边档（需净 GPU）", ["--kv-capacity", "55296"]),
     "58368":  ("58,368 · 历史档（原 iq4_nl 上限）", ["--kv-capacity", "58368"]),
     "64k":    ("65,536 · 无 arith 可起", ["--kv-capacity", "65536"]),
-    "80k":    ("81,920 · ★默认（无 arith 可起）", ["--kv-capacity", "81920"]),
+    "80k":    ("81,920 · DFlash2 速度基线（无 arith 可起）", ["--kv-capacity", "81920"]),
     "84k":    ("86,016 · ★C390-MTP 上限（slack 63.5 MiB；90,112 FATAL）", ["--kv-capacity", "86016"]),
     "88k":    ("90,112 · ★S15-DF2 上限（graph64 slack 13.6 MiB；94,208 FATAL）", ["--kv-capacity", "90112"]),
     "90k":    ("92,160 · 无 arith 可起", ["--kv-capacity", "92160"]),
@@ -607,7 +615,7 @@ KVCAP_OPTIONS = {
     "104k":   ("106,496 · 需 arith", ["--kv-capacity", "106496"]),
     "108k":   ("110,592 · 需 arith · 超池答案unverified", ["--kv-capacity", "110592"]),
     "112k":   ("114,688 · 需 arith", ["--kv-capacity", "114688"]),
-    "115.2k": ("115.2k · ★S15-MTP 路线2 生产档（1,800 页 · 224K 12/12@222s）", ["--kv-capacity", "115200"]),
+    "115.2k": ("115.2k · ★默认生产（1,800 页 · 224K 12/12；TTFT 221s / 总 232-235s）", ["--kv-capacity", "115200"]),
     "116k":   ("118,784 · 需 arith（全卡剩 16 MiB）", ["--kv-capacity", "118784"]),
     "120k":   ("122,880 · 需 arith（【口径 2026-11-07，未复测】全卡剩 36 MiB）", ["--kv-capacity", "122880"]),
     "124k":   ("126,976 · ★S15-MTP 上限（全卡剩 14 MiB · 刀尖）", ["--kv-capacity", "126976"]),
@@ -791,8 +799,8 @@ MAXOUT_OPTIONS = {
     "32768":   ("32768（★本线定稿）", ["--default-max-tokens", "32768"]),
     "1024":    ("1024",     ["--default-max-tokens", "1024"]),
 }
-# 视觉：含 vision 组件的模型 = 【iq4nlvis 嫁接件】与【官方 Q8MTP 版】（前者 2026-10-10 晚新增）。
-#   .mtp-iq4nl.ninfer 与原件**没有** vision 组件 -> 对它们传任何 --vision* 都会启动即挂：
+# 视觉：当前三件双头件（q2lynn/swift/gsq）均含视觉塔；历史 iq4nl 件没有 vision 组件 ->
+#   对无视觉件传任何 --vision* 都会启动即挂：
 #   "Qwen3.5 config: missing component vision"（2026-10-10 实测，日志 serve_20261010_025432）。
 #   => validate() 会对「模型不含视觉 + 开了视觉」直接告警，这是防该坑的关键。
 # 实测（构建史 §三·十，2026-10-10）：官方版 + --vision-cpu 起服成功，
@@ -912,55 +920,31 @@ DIMENSIONS = [
 ]
 DIMENSIONS_MAP = {key: table for key, _label, table in DIMENSIONS}  # 联动用（2026-10-14）
 
-# 默认组合（P0 2026-10-09 适配 Coder390；P1b 2026-10-09 按实测参数定稿）：
-# 2026-11-27 当前默认以本字典为准：model=swift / spec=d5 / kv=rk8v4 / ctx=256k /
-#   kvcap=80k / kvwindow=auto / retrieve=120k / graph=64 / vision=overlay / arith=on。
-#   以下 P0/P1b 注释保留为历史沿革，其中 k4、rk2v4-e8、40960、vision=off 均已不是默认值。
-#   spec   : "k4" = MTP K=4（本线已跑通；要裸解码基线请显式选 "k0"）
-#   vision : "off"——Coder390 容器**没有 vision 组件**，置 on 会让引擎在 companion("vision") 处抛
-#            "missing component vision" 而启动失败（这是硬阻塞，不是"省显存"选项）
-# 沿革：前序 Bonsai 口径（spec="d12" + vision="on"）的档位已于 2026-10-10 按用户裁决整批删除。
+# 默认组合（2026-12-09 路线2 生产档 = PRESET ②）：
+#   model=swift / spec=k3 / kv=rk8v4 / ctx=256k / kvcap=115.2k / kvwindow=120k /
+#   retrieve=122880 / graph=64 / vision=overlay / arith=on / anchor=on / reqlog=off。
+#   依据：224,874 token 十二码 12/12（L3 232.0s；当前在役件 csd224 234.5s，构建史 §273），
+#   池 1,800 页（115,200）落在 WDDM 快带。DFlash2 d5 @80k（struct 196.7）保留为 PRESET ① 速度基线。
+#   历史：2026-11-14 默认曾是 SWIFT + d5 @80k（六臂同池速度最高）；2026-12-09 按路线2 改生产档。
 DEFAULTS = {
-    # ★P1b 定稿（2026-10-09 实测定型）→ ★**2026-10-21 改定稿 k3**（速度实验批 A 组实测，挂账 #51）：
-    #   spec    k3       = MTP K=3（a2gate 45K 提示：decode **282.4 tok/s**、接受率 **93.7%**；
-    #                      K=4 为 199.9 / 73.5% = 全档**最慢** ⇒ K=3 **快 +41%**；
-    #                      逐字门 5/8 **条件档通过**（2 处散文同义改写 + 1 处代码风格差异，均语义等价；reasoning 8/8 全等）
-    #                      （要裸解码对照请显式选 "k0"）
-    #   ⚠ 2026-10-26：上述 K 扫描数字 D 级降级（2026-10-21 环境失效判定：臂内方差 2.4×，
-    #                      挂账表 #51）——k3 定稿待干净环境复测确认后转正。
-    #   kv      rk2v4-e8 = 最省 KV 格式（2bit key + 4bit value；5080 实测可用，输出与 k8v4 语义一致）
-    #   ctx     256k     = 262144 = 模型原生上限（逻辑上下文；池外部分下沉 host）
-    #   kvcap   40960    = 40K 全速池（显存内直接可读的范围）
-    #   prefill 512      = 比官方 1024 省 workspace（实测起服余量更大）
-    #   think   high     = ★2026-10-10 用户裁决：本模型是 Coder390-**EfficientThink**，
-    #                      **思考是它的核心能力**（"不思考没法用"）。原定稿 "none" 是照抄
-    #                      旧 Bonsai 口径的残留，属错误配置，已改。
-    #                      ⚠️ **思考不额外占显存**（只是多生成 token），关思考既不省显存也没好处。
-    #   tb      16000    = 思考预算上限，防"思考墙死循环"（思考烧光输出预算 → 空正文）。
-    #                      20261008 引擎 S3 起 OpenAI 端点已解析请求里的 thinking_budget（请求值优先于服务端默认）。
-    # 2026-11-14：默认主力档改为 SWIFT + DFlash2 d5 @80k（六臂同口径实测 struct 196.7 为最高，
-    #   见构建史 §222）。依据：512-token prompt、四类负载、每格 3 次、cache 0、核显通道。
-    #   旧默认 q2lynn + k3 + 51200 + arith off 的两个问题：①k3 那组 282.4 tok/s 是 2026-10-21
-    #   独显+旧件的数据，2026-10-26 已被降级为 D 级；②CODER390 的 DFlash2 池只有 40,960。
     "model": "swift",
     "channel": "auto",   # 2026-11-07：默认自动检测显示通道（igpu/dgpu 手动声明）
-    "spec": "d5", "kv": "rk8v4",    "ctx": "256k", "kvcap": "80k", "hostkv": "16384",
-    "kvwindow": "auto",   # 2026-11-14：窗口跟随池容量，不再固定 32,768
-    "retrieve": "120k",   # 2026-11-27 乙案：120,000 token（名义 1,875 块/轮，实际受 SHARE=60/压力区封顶）；池 1,920 页 ⇒ 压力区放宽 1,840，
-                          #   出厂 kvcap=80k（池 1,280 页）⇒ 放宽 1,200
+    "spec": "k3", "kv": "rk8v4",    "ctx": "256k", "kvcap": "115.2k", "hostkv": "16384",
+    "kvwindow": "120k",   # 2026-12-09：生产档窗口 122,880（允许 > 池；L3/csd224 已实测）
+    "retrieve": "122880", # 2026-12-09 路线2：名义 1,920 块/轮；池 1,800 页 ⇒ 非压力 1,080 / 压力 1,720 页封顶
     "privcont": "1",      # 2026-11-14：私有续接只留 1 条，旧会话废块立即让位（引擎默认 2）
     "prefill": "512", "think": "high", "tb": "16000", "maxout": "32768", "vision": "overlay",
     "sample": "shipped", "conc": "1", "preserve": "off", "hemostat": "on",
     "graph": "64",      # 2026-11-08：所有实测上限都在 graph64 下取得；128 会多吃 64 MiB，
                         # 把 CODER390 86,016 的 63.5 MiB slack 吃光 -> FATAL
- "reqlog": "off", "async": "on", "asyncdepth": "2",
+    "reqlog": "off", "async": "on", "asyncdepth": "2",
     "adaptivemtp": "off",  # 2026-10-31：投机自适应默认关（定稿 k3 固定不变；opt-in 开启，仅 spec=mtp 生效）
     "fp16state": "off",  # 2026-10-20 #47 条件档接入；**默认 FP32（关）—— 用户后令：默认应 FP32，fp16 作 opt-in 开关保留**
     "anchor": "on",        # 2026-11-24 交付口径改默认开：第二轮省 229s（284.1→55.4，有源）；
                            # 首轮 +18.9s 为单点差分、未受控，且与刀5 时代 +0.2s 结论矛盾在案（挂账）
     "anchorsize": "auto",  # 2026-11-06：默认按 KV 池推荐
-    "arith": "on",         # 2026-11-14：默认主力档（SWIFT+d5 @80k）必须 arith：非 arith 下高池起不来；
-                           # 旧默认 off 是 CODER390 32-51k 小池时代的设定
+    "arith": "on",         # 2026-12-09：生产档 115.2k 必须 arith（非 arith 高池起不来）；
+                           # 旧默认 off 是 Coder390 32-51k 小池时代的设定
 }
 
 # v1 旧档位值 -> 新档位值 迁移表：旧 profile 的 spec 存的是 "dflash2"/"mtp"，
@@ -980,7 +964,7 @@ DIM_TIPS = {
     "adaptivemtp": "投机自适应（--adaptive-mtp）：每轮在 3..--draft-tokens 间按 drafts 实测存活率 + 轮成本自动选宽度（贪心输出不变）。**仅 --spec mtp（k1..k15）有效**，k0/DFlash2 不适用。2026-10-31 接入，实测数据待补。",
     "async": "异步页流水 A/B 开关（NINFER_ASYNC_DEMOTE）。**开**=默认（搬运与计算重叠，本线核心改进）；**关**=同步批回退（OFF 对照臂）。实测：单发超池打平（r=1.13）、深轮重载净收益成立（r=0.801，最深段≈2×）。改档需重启 serve；做 A/B 时只切这一项、其余不动。",
     "asyncdepth": "异步页流水深度（NINFER_ASYNC_DEMOTE_DEPTH）= 同时 in-flight 的 demote 批数，配合上面的 A/B 开关使用（开关关=同步回退，此时深度无效）。浅载三档实测（2026-10-19）：2 批 avg 187.1 > 同步 183.6 > 1 批 182.6——2 批最优、1 批半流水反而最差；**深载分档（3/4 批）尚未实测**，保守默认 2。",
-    "fp16state": "【口径 2026-10-20 实测，未复测；构建史 §145】GDN 循环状态存储精度（--gdn-state-fp16）。**开**=状态以 FP16 存储（recurrence 仍 FP32 计算，仅轮间存储取整）；**关**=FP32（历史配置）。2026-10-20 IQ3_S 过门实测（构建史 §145）：收益=host state pinned **1.15 GiB→598.6 MiB（减半，≈550 MiB 池/上下文余量）**；质量=**agent 红线域 5/5 逐字全过**（代码/JSON/逐字复述/shell）+ **reasoning 8/8 全等**，开放式解释 prompt 6/8 条件档（p6/p7 各一处同义改写，如“图对象/图结构”）⇒ **默认 FP32（关）；fp16 按需 opt-in 开启**（用户 2026-10-20 后令：默认应 FP32，开关保留）；要绝对逐字复现的旧工作流请关。压力预设（抓谷）显式关=实验连续性。三件（sym3 生产 / offi 判决 / S13 历史受控件）均实证支持该旗标。",
+    "fp16state": "【口径 2026-10-20 实测，未复测；构建史 §145】GDN 循环状态存储精度（--gdn-state-fp16）。**开**=状态以 FP16 存储（recurrence 仍 FP32 计算，仅轮间存储取整）；**关**=FP32（历史配置）。2026-10-20 IQ3_S 过门实测（构建史 §145）：收益=host state pinned **1.15 GiB→598.6 MiB（减半，≈550 MiB 池/上下文余量）**；质量=**agent 红线域 5/5 逐字全过**（代码/JSON/逐字复述/shell）+ **reasoning 8/8 全等**，开放式解释 prompt 6/8 条件档（p6/p7 各一处同义改写，如“图对象/图结构”）⇒ **默认 FP32（关）；fp16 按需 opt-in 开启**（用户 2026-10-20 后令：默认应 FP32，开关保留）；要绝对逐字复现的旧工作流请关。历史三件（sym3 / offi / S13）均实证支持该旗标；现役 A03182D0 未单独复测（同源，按 opt-in 使用）。",
     "spec":   "【口径 2026-11-14 六臂，构建史 §222】投机解码（只加速解码），两种头互斥、换头必须换件。"
               "k0=无投机；k1..k15=MTP（K 越大猜得越多，引擎上限 15）；d1..d15=DFlash2（同理）。"
               "**512-token prompt / 四负载 / cache 0 同口径**："
@@ -990,9 +974,9 @@ DIM_TIPS = {
               "⚠ 旧注的「k3 = 282.4 tok/s、接受率 93.7%、K=4 最慢」来自 2026-10-21 独显+旧件，"
               "2026-10-26 已降级为 D 级（臂内方差 2.4×），**不要引用那两个数字**。"
               "⇒ 改档会改输出，以旧档为基准的逐字/golden 基线需重标。",
-    "model":  "【口径 2026-11-22 六臂基准，未复测；构建史 §222】模型档（第一选择；换档自动带整套 KV/池/Graph/视觉参数）。"
-              "**2026-11-14 起默认 SWIFT（Swift-1.5 微调，13.29 GiB 双头）+ DFlash2 d5 @80k** —— "
-              "六臂同口径 struct 196.7 tok/s，为六臂最高。"
+    "model":  "【口径 2026-11-14 六臂基准，未复测；构建史 §222】模型档（第一选择；换档自动带整套 KV/池/Graph/视觉参数）。"
+              "**2026-12-09 起默认 SWIFT + MTP k3 @115.2k（路线2 生产档，224K 十二码 12/12）**；"
+              "DFlash2 d5 @80k 是六臂同池速度最高（struct 196.7），已降为预设 ① 速度基线，不是默认。"
               "三件各自两个头，共 6 个甜点档（见上方场景预设）："
               "SWIFT（struct 161.4 MTP / 196.7 DF2）、GSQ-RCO IQ3_S（141.6 / 183.7，无微调底座+社区量化）、"
               "Coder390 Q2LynnStyle（149.5 / 140.6，代码特化但权重 14.02 GiB 使 DF2 池只有 40,960）。"
@@ -1001,23 +985,24 @@ DIM_TIPS = {
               "全部在 rk8v4 下取得，默认档也用它，换精度后速度/池都不可与那张表直接比。"
               "rk2v4-e8 最省显存（2bit key），但精度最低，旧注称「本线定稿」是 rk2v4-e8 时代的说法，已过时；"
               "显存紧到装不下时可下探它。k8v4 为官方默认。",
-    "ctx":    "上下文长度（--max-context，**逻辑上限**）。★定稿 256K = 262144（模型原生上限）。注意：池外的页由 KVMem 环下沉到 host，实测 80K prompt 检索仍正确且不慢（evidence/repro/kv_window_matrix_28k_80k.md）。",
+    "ctx":    "上下文长度（--max-context，**逻辑上限**）。★定稿 256K = 262144（模型原生上限）。池外页由 KVMem 环下沉 host：生产档 115.2k 池实测 224,874 token 十二码 12/12（L3 232.0s / csd224 234.5s）；⚠ 引擎对 prompt>pool 会打『中段可能丢失、答案按未验证对待』警告，别把 12/12 当成对全语料的保证。",
     "kvwindow": "【口径 2026-11-14 实测，未复测；无构建史出处】KV 工作窗口（NINFER_KV_WINDOW）= ring 环一次能容纳多少 token 而不换页。"
                 "**它同时决定三件事**：①环的显存预留页数（window/64 页）；②引擎是否允许 "
                 "--kv-capacity < --max-context（不设它引擎强制要求池 ≥ 上下文并拒启）；"
                 "③预算变量 NINFER_TERNARY_KVMEM_SCORE_BUDGET 的生效上限。"
-                "**自动（推荐）= 跟随当前池容量**：池有多大窗口就多大，池外才换页。"
+                "**默认 120k = 122,880**（路线2 生产档；允许 > 池——1,800 页池已实测 224K 十二码）。"
+                "**auto = 跟随池容量**（换池档时方便，但不再默认）。"
                 "**32K = 旧默认，仅作对照**：2026-11-14 实测 42,276 的 prompt 在 32K 窗口下丢 149 块"
                 "（9,536 token），扩到池容量后 skip 归零、prefill 53.3s→TTFT 砍半。"
                 "（依据 evidence/repro/kv_window_matrix_28k_80k.md，7 次运行）"
-                "⚠ 手选大于池的档（如 40k 池选 128k）会预留超过池页数的环空间，可能起服即 FATAL。",
+                "⚠ 旧注『窗口>池必 FATAL』已被 ② 档（122,880 窗口 / 115,200 池）实测推翻；真正风险是环预留挤占预算，以起服日志为准。",
     "privcont": "私有续接目录（--max-private-continuations）= 最多同时记住多少条**独立对话链**的 KV 状态供下次续写命中。引擎默认 2×并发；本启动器默认 1。\n槽位四态：Free / ReservedMaterialization / Active / **Catalogued**；**Catalogued 就是废块**——旧对话被编目留档，占块不干活。\n**默认 1 的理由**：只记 1 条链，新会话进来旧链必须让位，废块立即释放；代价是同会话并行分支（subagent / 双窗口）切回去要重新 prefill。\n⚠ 与「异步深度」无关：那个是同时搬运的 demote 批数（NINFER_ASYNC_DEMOTE_DEPTH），这个是记住几条对话。",
     "retrieve": "【2026-11-22 刀5 已上线】打分不再每 chunk 全量重算：无压力期（n_blocks ≤ 池页数−256）按 8-chunk 周期刷新，压力区每 chunk 必打；"
                 "实测（**池 110,592 = 108K 档**）：120K prompt 填充 493.5s→269.6s（1.83×）、24K 29.5s→14.0s；**122,880 真交付口径（2026-11-23 A 格：关格 env + 刀5 单变量）**：需配 `--prefill-chunk 512`，872.2s → 314.4s（2.774×）；⚠ 2026-11-22 记的 304.2s（g_122880_512）非交付口径（host KV 0 B / ring dense / 零检索），不得引用；天白 108K 口径为 chunk1024 + POOL_BLOCKS=1728。512 在 110,592 池会 ring OOM，1024 在 122,880 池会超预算 329 MB。池页数由启动器按当前池自动下发（NINFER_C7_LAZY_POOL_BLOCKS=池 token/64），"
-                "漏配时引擎 fail-closed 退回旧版（只慢不出错）。\n\n" + "= **每个 prefill chunk** 从 host 侧 KV 恢复多少块到 device，不是总量。块 = 64 token：默认 120,000 名义 1,875 块/轮，实际受预算封顶（120k 池非压力 1,152 页 / 压力 1,840 页；80k 池 768 / 1,200；40,960 池 384 / 560）；旧默认 32768 → 512 块/轮，日志体现为 `ring retrieve ... restored=N`。\n取舍：调大 ⇒ 每轮搬得多、轮数少；调小 ⇒ 每轮搬得少、轮数多。哪个更快取决于命中率：2026-11-27 同件同语料实测（p0，默认 64k vs 120k）——冷池 120K 168.7 s vs 168.1 s（Δ0.6 s）、池满二次 261.9 s vs 262.4 s（Δ0.5 s）⇒ 本池档下加大检索量代价可忽略；默认已改 120k。\n**它不改变窗口容量**（那由「KV 工作窗口」定），只改变每轮搬多少。prompt 大于窗口时才会频繁换页，此时调大可能减少轮数、也可能因单轮搬运过重而更慢。",
+                "漏配时引擎 fail-closed 退回旧版（只慢不出错）。\n\n" + "= **每个 prefill chunk** 从 host 侧 KV 恢复多少块到 device，不是总量。块 = 64 token：默认 122,880 名义 1,920 块/轮，实际受预算封顶（115.2k 池非压力 1,080 页 / 压力 1,720 页；120k 池 1,152 / 1,840；80k 池 768 / 1,200；40,960 池 384 / 560）；旧默认 32768 → 512 块/轮，日志体现为 `ring retrieve ... restored=N`。\n取舍：调大 ⇒ 每轮搬得多、轮数少；调小 ⇒ 每轮搬得少、轮数多。哪个更快取决于命中率：2026-11-27 同件同语料实测（p0，默认 64k vs 120k）——冷池 120K 168.7 s vs 168.1 s（Δ0.6 s）、池满二次 261.9 s vs 262.4 s（Δ0.5 s）⇒ 本池档下加大检索量代价可忽略；2026-12-09 起默认 122,880。\n**它不改变窗口容量**（那由「KV 工作窗口」定），只改变每轮搬多少。prompt 大于窗口时才会频繁换页，此时调大可能减少轮数、也可能因单轮搬运过重而更慢。",
     "kvcap":  "KV 池容量（--kv-capacity）= 显存里能直接读的 KV token 数（即「全速区间」）。"
-              "**2026-11-14 实测的六档甜点（每档都已扣掉视觉塔与两个投机头）：**"
-              "MTP 头 → SWIFT/GSQ **124k**（上限 126,976，131,072 FATAL）、Coder390 **84k**（上限 86,016）；"
+              "**六档甜点（2026-11-14 六臂）+ 路线2 生产档（2026-12-09；每档都已扣掉视觉塔与两个投机头）：**"
+              "MTP 头 → 生产默认 **115.2k**（1,800 页；224K 十二码 12/12，WDDM 快带）、上限 SWIFT/GSQ **124k**（126,976，131,072 FATAL）、Coder390 **84k**（86,016）；"
               "DFlash2 头 → SWIFT/GSQ **80k**（上限 90,112，94,208 FATAL）、Coder390 **40,960**（上限 40,960）。"
               "⚠ 上限值是「能起服」的边界，不是该用的值：90,112 只剩 13.6 MiB slack，80k 有 217.6 MiB。"
               "⚠ 池 < 上下文时超池部分走 host 往返（更慢），见 ctx 的匹配提示。"
@@ -1027,16 +1012,16 @@ DIM_TIPS = {
               "都是在 graph64 下取得的，SWIFT 档不再需要 192（旧注「必须 192」实测作废）。"
               "128 会多吃 64 MiB，把 Coder390 86,016 的 63.5 MiB slack 吃光 → FATAL。"
               "桌面显存紧时降 32；off 完全禁用（decode 有损，最后手段）。",
-    "arith":  "【口径 2026-11-07 实测；2026-11-27 现役 B 计划件 --help 已确认支持】KV 预算算术（--wddm-budget-arithmetic-only）。off=按权重加载后的 free 算（旧件行为）；on=按 total−权重−512MiB 算，纸面预算约 4217 MiB，可把池推到 100K~124K。⚠ F814B07A 等旧件不认识该旗标；纸面预算高于真实供给，超卖部分靠 WDDM 吸收，126,976 时全卡仅剩 14 MiB 余量、cudaMemGetInfo free 已为 0，属刀尖档。",
+    "arith":  "【口径 2026-11-07 实测；现役 A03182D0 起服使用中】KV 预算算术（--wddm-budget-arithmetic-only）。off=按权重加载后的 free 算（旧件行为）；on=按 total−权重−512MiB 算，纸面预算约 4217 MiB，可把池推到 100K~124K。⚠ F814B07A 等旧件不认识该旗标；纸面预算高于真实供给，超卖部分靠 WDDM 吸收，126,976 时全卡仅剩 14 MiB 余量、cudaMemGetInfo free 已为 0，属刀尖档。",
     "hostkv": "Host 侧 KV 预算（MiB，--host-kv-mib）。官方默认 16384。",
-    "prefill":"文本 prefill 分块（--prefill-chunk，128 的倍数）。官方默认 1024；本启动器默认 512（与 120k 池同口径，避免 1,024 超预算）。",
-    "think":  "思考模式。引擎官方默认 none；本启动器默认 high（EfficientThink 必开）。启用思考后注意 §4.2 的“思考完空正文”已知问题。",
+    "prefill":"文本 prefill 分块（--prefill-chunk，128 的倍数）。官方默认 1024；本启动器默认 512（与 115.2k 生产池同口径；122,880 池下 1024 会超预算 329 MB）。",
+    "think":  "思考模式。本启动器默认 high（EfficientThink 必开）；none 仅作 A/B 对照（关思考不省显存，只少生成 token）。启用思考后注意 §4.2 的“思考完空正文”已知问题。",
     "tb":     "思考预算上限（--default-thinking-budget，每回合最多思考 token）。治“思考墙死循环”：xhigh 思考烧光输出预算→空正文。越小越省时，审核/批量建议小；长逻辑建议大。20261008 引擎 S3 起 OpenAI 端点已解析请求里的 thinking_budget（请求值优先于服务端默认）。",
     "maxout": "服务端默认输出上限（--default-max-tokens）。"
-              "单请求【prompt_tokens + 输出】留在池内可避免 host 往返；"
-              "当前六档预设池为 40,960 / 81,920 / 122,880；单头上限另有 86,016 / 90,112 / 126,976（旧注「定稿池 = 40960」只适用 Coder390 DF2 档）。"
-              "⚠ --kv-lease-growth 已判死（深超池下输出被砍在 ~4,096 租约窗口 = DSH 撞墙根因，20261010 定案），"
-              "hemostat 定稿档已移除之，故超池不会再被静默截断成 finish_reason=length。",
+              "池外部分走 host-backed（不是硬截断）；生产档池 115,200 + 引擎 overpool 230,400。"
+              "当前预设池：40,960 / 81,920 / 115,200 / 122,880；单头上限另有 86,016 / 90,112 / 126,976。"
+              "⚠ 超 pool 的 prompt 引擎会打『中段可能丢失』警告，答案按未验证对待；"
+              "--kv-lease-growth 已判死（20261010 定案），hemostat 定稿档已移除它。",
     "vision": "视觉（多模态）。overlay=★默认（视觉塔驻 pinned 主机内存、仍走 GPU 算；稳态 0 设备占用，打图窗借约 44 MiB）；GPU=视觉塔常驻显存(~1.4G)；cpu=视觉塔走 CPU 线程、无设备视觉显存（引擎自动把 --vision-max-merged 压到 256，每图慢）。显存紧：优先 overlay，其次 cpu；不用视觉就关。",
     "sample": "采样预设。默认 = 官方值 0.7/0.9/20、presence 0。",
     "conc":   "并发请求数（--max-concurrency）。多请求吞吐用大值；单会话保持 1（确定性）。",
@@ -1058,16 +1043,18 @@ PRESET_PROFILES = {
     #   不是「新旧替代」。
     #
     # 【池档为什么不是上限】上限值是「能起服」的边界（如 SWIFT DF2 90,112 只剩 13.6 MiB
-    #   slack），默认取低一档留余量：80k slack 217.6 MiB。要顶上限请手动选 88k。
+    #   slack）；生产档取 115.2k（1,800 页，WDDM 快带）而不是 124k 刀尖。要顶上限请手选 124k。
+    # 【默认】②=生产默认；①保留为 80k 同池速度基线（struct 196.7），不是生产档。
     #
     # 【为什么全开 arith】这些池档在非 arith 下根本起不来（预算按 total−权重−512 算）。
     # ============================================================
-    "① SWIFT · DFlash2 d5（默认主力 · 80k · struct 196.7）": dict(
+    "① SWIFT · DFlash2 d5（80k 速度基线 · struct 196.7）": dict(
         DEFAULTS, model="swift", kv="rk8v4", kvcap="80k", graph="64",
+        kvwindow="auto", retrieve="120k",
         vision="overlay", spec="d5", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
-    "② SWIFT · MTP k3（大池 115.2k · struct 161.4）": dict(
+    "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）": dict(
         DEFAULTS, model="swift", kv="rk8v4", kvcap="115.2k", graph="64",
         kvwindow="120k", retrieve="122880",
         vision="overlay", spec="k3", think="high", tb="16000", hemostat="on",
@@ -1075,21 +1062,25 @@ PRESET_PROFILES = {
     ),
     "③ GSQ · DFlash2 d5（80k · struct 183.7）": dict(
         DEFAULTS, model="gsq", kv="rk8v4", kvcap="80k", graph="64",
+        kvwindow="auto", retrieve="120k",
         vision="overlay", spec="d5", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
     "④ GSQ · MTP k3（大池 120k · struct 141.6）": dict(
         DEFAULTS, model="gsq", kv="rk8v4", kvcap="120k", graph="64",
+        kvwindow="auto", retrieve="120k",
         vision="overlay", spec="k3", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
     "⑤ Coder390 · MTP k3（80k · struct 149.5）": dict(
         DEFAULTS, model="q2lynn", kv="rk8v4", kvcap="80k", graph="64",
+        kvwindow="auto", retrieve="120k",
         vision="overlay", spec="k3", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
     "⑥ Coder390 · DFlash2 d5（池仅 40k · struct 140.6）": dict(
         DEFAULTS, model="q2lynn", kv="rk8v4", kvcap="40960", graph="64",
+        kvwindow="auto", retrieve="120k",
         vision="overlay", spec="d5", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
         # 权重 14.02 GiB 最大 ⇒ DFlash2 池只有别件 45%，速度是池的代价不是头差
@@ -1105,7 +1096,7 @@ PRESET_PROFILES = {
 #   用途：隔离"锚/复用"实验变量。日常请用②——本档会让超池请求必然退回 Root 全量重算。
 _EXP_NO_HOSTBACKED = "⑦ 实验 · 禁用超池复用（基于② · MTP k3 115.2k）"
 PRESET_PROFILES[_EXP_NO_HOSTBACKED] = dict(
-    PRESET_PROFILES["② SWIFT · MTP k3（大池 115.2k · struct 161.4）"]
+    PRESET_PROFILES["② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"]
 )
 
 # ---------------------------------------------------------------
@@ -1116,10 +1107,11 @@ PRESET_PROFILES[_EXP_NO_HOSTBACKED] = dict(
 PRESET_ENV = {
     # 六档统一：v2.1 多批 in-flight 深度（挂账 46，实测 10+ 轮零降速）。
     # 预设名必须与 PRESET_PROFILES 的键逐字一致（下拉按名匹配）。
-    "① SWIFT · DFlash2 d5（默认主力 · 80k · struct 196.7）": {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
-    "② SWIFT · MTP k3（大池 115.2k · struct 161.4）": {
+    "① SWIFT · DFlash2 d5（80k 速度基线 · struct 196.7）": {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
+    "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）": {
         "NINFER_ASYNC_DEMOTE_DEPTH": "2",
-        # 路线2 生产档：与 rescue_v2_s2 / d3d12_l3 启动台账逐字一致（窗口/检索/超池/空串三件）
+        # 路线2 生产档：窗口/检索与 rescue_v2_s2 / d3d12_l3 台账一致；
+        #   超池 230,400 与引擎默认/日志一致（L3 未显式设该 env，日志即 230400）。
         "NINFER_KV_WINDOW": "122880",
         "NINFER_KV_RETRIEVE": "122880",
         "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",
@@ -1154,7 +1146,7 @@ PRESET_ENV = {
 def _exe_guard(exe):
     """B1 护栏：起服件不存在时必须显式告警（原缺陷：指向已清理文件却无声失败）。"""
     if exe and not os.path.exists(exe):
-        return "⚠ 起服件不存在：%s —— 请检查 ENGINE_SELF / 登记册路径（self-built-20261008 仍是 DLL 目录，但不再假定其中的 exe 为现役）" % exe
+        return "⚠ 起服件不存在：%s —— 请检查 ENGINE_SELF / 登记册路径（现役位 = engine/self-built-20261008/ninfer-serve.exe；该目录同时是 16 件 DLL 目录）" % exe
     return None
 
 
@@ -1209,9 +1201,8 @@ def validate(combo, exe=None):
     """返回告警列表（空 = 无告警）。"""
     exe = exe or ENGINE_SELF     # 2026-10-10: 与"下拉只留自编现役"一致（原为官方件）
     warns = []
-    # 2026-11-08：此事已失效。ENGINE_SELF 已被转正为 build-1208b（496D6070，
-    # engine-rc1-7e14453-6-g2755b24-dirty，无卡死缺陷，支持 --wddm-budget-arithmetic-only）。
-    # 原「S13 卡死缺陷件」硬编码告警与新事实相反，已删除；S13 本体仍单独留在 registry 里标注封存。
+    # 2026-12-09：在役件 = engine\self-built-20261008\ninfer-serve.exe（A03182D0，支持 arith 与 C7 懒打分）。
+    # 旧注释「ENGINE_SELF 已转正为 build-1208b 496D6070」为 2026-11 口径，已随换代作废。
     _pool_now = kv_pool_tokens_of(combo)
     # 2026-11-08：graph 额度与池容量的相容性。实测所有上限都在 graph64 下取得，
     # graph 每多 64 MiB 就从 slack 里扣 64 MiB（86,016 的 slack 只有 63.5）。
@@ -1238,10 +1229,10 @@ def validate(combo, exe=None):
     mx = str(combo.get("maxout", "default"))
     mx_val = 65535 if mx == "default" else (int(mx) if mx.isdigit() else 0)  # "default"=65535；非数字安全跳过（照老项目：不裸 int 转换）
     if mx_val > _pool_now:
-        warns.append(f"输出上限({mx}) > 池 token 数({_pool_now})——官方默认如此；"
-                     f"真正的硬约束 = 单请求【prompt_tokens + 输出(max_tokens) ≤ {_pool_now}】："
-                     f"超过会在 prefill 阶段超池——(a)未开止血→worker 崩且不自愈、(b)已开 --kv-lease-growth→"
-                     f"被静默截断(finish_reason=length、内容像正常但只有半截)。发请求时请确保 prompt 长度 + max_tokens ≤ {_pool_now}。")
+        warns.append(f"输出上限({mx}) > 池 token 数({_pool_now})——官方默认允许；"
+                     f"超池部分走 host-backed（引擎 overpool 230,400），不是硬截断。"
+                     f"但引擎对 prompt>pool 会打『中段可能丢失』警告，答案需按未验证对待；"
+                     f"要可复现的判据请把 prompt 控制在池内（≤{_pool_now}）。")
     if not os.path.exists(exe):
         warns.append(f"未找到引擎：{exe}")
     _mp = MODEL_PATHS.get(combo.get("model", DEFAULTS["model"]), MODEL_PATHS[DEFAULTS["model"]])
@@ -1323,10 +1314,10 @@ def validate(combo, exe=None):
     if _vis != "off" and _model not in VISION_CAPABLE_MODELS:
         warns.append(f"模型【{_model}】不含 vision 组件，但你开了视觉（{_vis}）-> 引擎启动即挂："
                      f"Qwen3.5 config: missing component vision。"
-                     f"要识图请选带视觉塔的档（q2lynn / swift 的双头件均含视觉塔）。")
+                     f"要识图请选带视觉塔的档（q2lynn / swift / gsq 的双头件均含视觉塔）。")
     if _vis == "off" and _model in VISION_CAPABLE_MODELS:
         warns.append(f"模型【{_model}】带视觉塔但视觉档是关 -> 塔不会被加载（也不占显存）。"
-                     f"要识图请开视觉档（推荐 cpu：不占设备视觉显存）。")
+                     f"要识图请开视觉档（推荐 overlay：稳态 0 设备占用、首图 0.3-0.7s；cpu 每图慢）。")
     _kv = str(combo.get("kvcap", DEFAULTS["kvcap"]))
     try:
         if int(str(combo.get("conc", "1"))) > 1:
@@ -1365,9 +1356,9 @@ def validate(combo, exe=None):
         _ctx_tokens = 0
     if _ctx_tokens and _cap_now and _ctx_tokens >= _cap_now * 1.5:
         _notes.append(f"上下文 {_ctx_tokens:,} = 池的 {_ctx_tokens / float(_cap_now):.1f}×，超池部分走 host 往返"
-                      f"（32k prompt 实测 TTFT 165.7 s / prefill 855 tok/s；池内短请求 500–2000 tok/s）")
+                      f"（生产档 224K prompt 实测 TTFT 221s / 总 232-235s；池内短请求快得多）")
         if not str(combo.get("spec", "")).startswith("d"):
-            _notes.append("长上下文可换 MTP 头 124k 档")
+            _notes.append("长上下文可换 MTP 头 115.2k 生产档（124k 是刀尖上限）")
     if _notes:
         # 前缀用 ℹ（信息）而非 △（警告）：这两条不是错误，是当前档的固有代价。
         warns.append("ℹ " + "；".join(_notes) + "。")
@@ -1661,8 +1652,8 @@ def _kvwindow_env(combo):
         "NINFER_TERNARY_KVMEM_SCORE_BUDGET": max(win, 131072),
         "NINFER_KV_RETRIEVE": int(_ret_tokens),
         # 2026-11-15：预算 = min(RETRIEVE, pool * SHARE%)；2026-11-27 起压力区再放宽为
-        #   min(RETRIEVE, pool − sink − slack)，slack=0。池 1,920 页 / SHARE 60% ⇒ 份额 1,152：
-        #   默认 64k 封顶 1,024；改 120k 后放宽 1,840。出厂 kvcap=80k（1,280 页）⇒ 放宽 1,200。
+        #   min(RETRIEVE, pool − sink − slack)，slack=0。生产档池 1,800 页 / SHARE 60% ⇒ 非压力 1,080；
+        #   压力区 1,800−80 = 1,720。旧 1,920 页的 1,152/1,840、1,280 页的 768/1,200 仅作历史。
         "NINFER_KV_RETRIEVE_SHARE": 60,
     }
 
@@ -1738,9 +1729,12 @@ def load_profiles():
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, dict) and data:
-                return data
-            print(f"[profiles] 文件为空/格式异常（{CONFIG_FILE}）——回退内置预设；原文件未改动，可手工修复。")
+            if isinstance(data, dict):
+                if data:
+                    return data
+                print(f"[profiles] 尚无命名组合（{{}}）——使用内置预设；原文件未改动。")
+                return dict(PRESET_PROFILES)
+            print(f"[profiles] 格式异常（不是 dict，{CONFIG_FILE}）——回退内置预设；原文件未改动，可手工修复。")
         except Exception as e:
             print(f"[profiles] 读取失败（{CONFIG_FILE}）：{e}")
             print("[profiles] 已回退内置预设；原文件未改动，可手工修复。")
@@ -1801,7 +1795,7 @@ def readiness_test(port=PORT_DEFAULT, model_id=None):
     # 2026-11-14 修 A5（TELE 审核 §十一）：原先硬编码 "qwen3.8-27b"，而 model_ids.json
     #   四个真源 id 里根本没有这个名字 ⇒ 就绪自测永远 404、自检信号永久失真。
     #   这正是"单一真源"方案里唯一漏网的地方：起服走 MODEL_IDS，自测却不走。
-    #   DEFAULTS["model"] 对应的 id 就是默认主力档，与起服命令保持一致。
+    #   DEFAULTS["model"] 对应的 id 就是默认模型档，与起服命令保持一致。
     _probe_model = model_id or MODEL_IDS.get(str(DEFAULTS["model"])) \
         or next(iter(MODEL_IDS.values()), "swift")
     payload = json.dumps({
@@ -1916,7 +1910,7 @@ class LauncherApp:
 
         self.profiles = load_profiles()
         self.selection = dict(DEFAULTS)
-        # ★默认档 = SWIFT（2026-10-14 用户令）；Q2LYNN 集冻结为参照，用场景预设一键回切。
+        # ★默认模型 = SWIFT（2026-10-14 用户令）；参数默认 = PRESET ② 生产档（2026-12-09）。
         try:
             _b = MODEL_BUNDLES.get("swift") or {}
             for _k in ("kv", "kvcap", "graph", "vision"):
@@ -1997,7 +1991,7 @@ class LauncherApp:
                                       font=("Microsoft YaHei UI", 9))
         self.engine_cb.pack(side="left", padx=(4, 0), fill="x", expand=True)
         self.engine_cb.bind("<<ComboboxSelected>>", self._on_engine_select)
-        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★sym3=生产件（对外 RC1）｜★offi=判决件（官方链+符号）｜S13=历史受控件（Gen5+外压卡死缺陷，仅 Gen4/零外压）。换引擎=换二进制；参数与模型档独立。")
+        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=A03182D0（2026-12-09，probe-drop 门控 + arena 日志）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
 
         # ---- 主体：左参数 / 右预览 ----
         body = tk.Frame(main, bg=self.bg)
@@ -2073,10 +2067,10 @@ class LauncherApp:
                     "引擎决定\"跑哪个二进制\"，场景决定\"用什么参数跑\"；两个下拉任意组合。\n"
                     "**六档依据 2026-11-14 六臂同口径基准**（512-token prompt / 四类负载 / 每格 3 次 / cache 0 / "
                     "核显通道 / graph64+arith），括号里是 struct（代码/JSON）负载的 decode：\n"
-                    "① SWIFT+DFlash2 d5 @80k = 196.7（**默认主力**，六臂最快）；② SWIFT+MTP k3 @120k = 161.4（大池）；\n"
+                    "① SWIFT+DFlash2 d5 @80k = 196.7（**同池速度基线**）；② SWIFT+MTP k3 @115.2k = 161.4（**★默认生产**，224K 十二码 12/12）；\n"
                     "③ GSQ+DFlash2 d5 @80k = 183.7；④ GSQ+MTP k3 @120k = 141.6；\n"
                     "⑤ Coder390+MTP k3 @80k = 149.5；⑥ Coder390+DFlash2 d5 @40,960 = 140.6。\n"
-                    "**同一模型的两个头是取舍不是升级**：DFlash2 多占 1.38 GiB，池少 30–50%，但快 20–35%。\n"
+                    "**同一模型的两个头是取舍不是升级**：DFlash2 多占 1.38 GiB，池少 30–50%，但同池快 20–35%。\n"
                     "其余参数请在下方维度区自行设置。")
         self.preset_var = tk.StringVar()
         self.preset_cb = ttk.Combobox(pf, state="readonly", textvariable=self.preset_var,
@@ -2241,7 +2235,7 @@ class LauncherApp:
         """模型/维度联动（表驱动 + 视觉联动）。
 
         a) 池上限联动（2026-10-10 用户要求）：模型在 MODEL_KVCAP_MAX 表中时，
-           池超过上限自动降（同步下拉显示）。表暂空（q8mtp 已移除），机制保留。
+           池超过上限自动降（同步下拉显示）。实际按通道查 IGPU/DGPU 表；本表只作兜底。
         b) 视觉联动（2026-10-11 用户实测闪退后加入）：开视觉（vision != off）但模型
            容器无 vision 组件（iq4nl / orig）时，自动切到 iq4nlvis（同系嫁接件）——
            否则引擎 "Qwen3.5 config: missing component vision" 启动即拒（闪退循环，
@@ -2273,9 +2267,9 @@ class LauncherApp:
                 if _key in self.var:
                     self.var[_key].set(_table[_val][0])   # 同步下拉显示
             print("[bundle] " + _model_now + " -> " + str(_bundle))
-        # d) DFlash2 联动（2026-11-04 用户令）：DFlash2 件只有 SWIFT 有（swift15_dflash2.ninfer）。
-        #    非 swift 模型选了 d* -> spec 自动回 k3（模型选择优先，spec 跟随）；
-        #    swift 选 d* -> 套 swift_dflash2 参数集（换件在 build_command 做）；选 k*/k0 -> 套回 MTP 件参数集。
+        # d) DFlash2 联动（2026-11-04 用户令；2026-11-08 起 GSQ/Coder390 也有双头件）：
+        #    模型没有 <model>_dflash2 档时选 d* -> spec 自动回 k3；
+        #    有该档时套 <model>_dflash2 参数集（换件/换头由 build_command/spec 决定）。
         _spec_now = str(self.selection.get("spec", DEFAULTS["spec"]))
         _model_cur = self.selection.get("model", DEFAULTS["model"])
         # 2026-11-08：q2lynn 的双头件已含 DFlash2 头（同日 graft），故不再按模型名硬拦，
@@ -2398,7 +2392,8 @@ class LauncherApp:
         if typ == "MTP":
             return f"k{k}" if k.isdigit() and 1 <= int(k) <= 15 else "k3"    # 2026-10-31：K 范围 1..15，越界回退定稿 k3
         if typ == "DFlash2":
-            return f"d{k}" if k.isdigit() and 1 <= int(k) <= 15 else DEFAULTS["spec"]
+            # 越界回退必须是 DFlash2 甜点；不能引用 DEFAULTS["spec"]（2026-12-09 起默认是 MTP k3）。
+            return f"d{k}" if k.isdigit() and 1 <= int(k) <= 15 else "d5"
         return "k0"
 
     def _apply_spec_to_ui(self, val):
@@ -2774,6 +2769,11 @@ class LauncherApp:
             self.status.config(text="未选择或找不到组合", fg="#b03030")
             return
         combo = self.profiles[name]
+        combo = dict(combo)
+        # 旧组合（2026-11 之前保存）没有 kvwindow/retrieve 两个维度：按旧行为补 auto/120k，
+        # 否则会继承新默认 120k/122880，出现「80k 池 + 122,880 窗口」的未测组合。
+        combo.setdefault("kvwindow", "auto")
+        combo.setdefault("retrieve", "120k")
         # 2026-11-14 修（与 _apply_preset 同构的第二个副本）：原实现用
         #   next(d[2] for d in DIMENSIONS if d[0] == key) 取表，而 async 不在 DIMENSIONS
         #   （它在顶部星窗单独一行，DIM_TABLE 才是运行时补位）⇒ 抛 StopIteration 中断循环，
@@ -2835,9 +2835,6 @@ if __name__ == "__main__":
     main()
 
 # ---------------------------------------------------------------
-# TODO（后续版本补齐，对齐自建线 ninfer_launcher.py 的全部功能）：
-#   · 更多维度：--prefill-cublas、--lookup-ngram、--kv-headroom-mib、--seed 等
-#   · 日志落盘（serve_tee 等价物，写 logs\serve_<时间戳>.log）
-#   · 端口可改、S3 KVMem 检索证据（kvmem_score: SELECT）采集
-#   · 场景预设已实现（6 甜点 + 1 实验档）；--max-shared-prefixes 现为 1（2026-11-24 交付口径）。
+# 未做的扩展项（2026-12-09 现状）：--prefill-cublas / --lookup-ngram / --kv-headroom-mib / --seed 等维度。
+# 已实现（勿再当 TODO）：端口可改、日志落盘（serve_tee）、场景预设（①-⑦）、S3 检索证据（日志采集）。
 # ---------------------------------------------------------------

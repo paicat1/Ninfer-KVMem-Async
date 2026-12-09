@@ -166,3 +166,4 @@
 - 2026-12-02 注记：件 `8E437B71`（2026-11-23 自建件，size 1,334,855,680）的可用副本为 `engine\self-built-20261008\infer-serve.exe`，sha256 实测一致（8E437B712AC06CDF...）。lineage 目录内无该件独立副本，引用时以上述路径为准。
 - 引擎树发布机械化 20261203_204204：line-coder390@eaeeab7 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261204_040250：line-coder390@5266006 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+- 引擎树发布机械化 20261209_205046：line-coder390@3413ad8 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

@@ -114,3 +114,13 @@
 - 本批新增 2 份：
   - `0001-diag-kvmem-mask-dump-V0.patch` sha256 `6f1b15090370ae145ce06162133073059863e6ddb5040ea9cd123ef8bd4556bd`
   - `0002-perf-kvmem.patch` sha256 `955fe8ed4548b6eb00a05f565eb51371b4f6c92fd01594dbec890d1e5c3aaefb`
+
+## 追加（publish_engine 20261209_205046）
+
+- 本节起 patches/*.patch 计数 = 53，PATCHSET_FINGERPRINT = `89EF3BDABC2BC118BA93FF1E46FA57CD8E52CDB679F1080EA08ADBE3C86CEB95`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 4 份：
+  - `0001-fix-capture-skip-capture-when-active-snapshot-full-p.patch` sha256 `5223ba1e554b55c2bc608f71f84682e5417ce8839701a92fcd3b88cb6e370937`
+  - `0002-perf-kvmem-defer-score-sync-out-of-prefill-chunk-add.patch` sha256 `bea78204931887e5da07aa611242dce3e52995121d54e9a73a331f93cefa046a`
+  - `0003-feat-arena-log-D3D12-arena-decisions-and-align-manua.patch` sha256 `acc5f5b53aba5e275ba76d359c96101e0875a92ac00d892664898c5dec253f8f`
+  - `0004-feat-storage-gate-probe-drop-stderr-logging-behind-N.patch` sha256 `4f2ce97c7e9ece5cff1d1e9ce8f78b2f63511ae319256eb4e64354a72470ca7a`

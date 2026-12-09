@@ -48,6 +48,6 @@
     "--wddm-budget-arithmetic-only",
     "--recover-invariant-failures"
   ],
-  "exe": "build-out\\build-1208b\\apps\\infer-serve.exe",
-  "_exe_note": "2026-12-01 用户批准：主力构建目录 1208a->1208b（旧目录 DLL 被在役引擎锁定，header_guard 无法清目录）。"
+  "exe": "build-out\\build-1208b\\apps\\ninfer-serve.exe",
+  "_exe_note": "2026-12-01 用户批准：主力构建目录 1208a->1208b（旧目录 DLL 被在役引擎锁定，header_guard 无法清目录）。2026-12-09 #67-R2 用户批准：exe 字段由错拼 infer-serve.exe 订正为 ninfer-serve.exe（同目录真实件实证存在；该错拼已登记 T#0099）。"
 }

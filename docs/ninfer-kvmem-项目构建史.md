@@ -9139,3 +9139,14 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 - 回归门：123,391 token 单发（`span=1929`）HTTP 200、completion 64、无 5xx、无 invariant；独立 `count_tokens` 与 `prompt_tokens` 同为 123,391；VRAM 峰值 15,946 MiB。
 - 提速门：nsys p0 p50 **149.034 ms**（n=651），wall 190.2 s；对照 §272 缩配件 1.760 ms、旧件 202.036 ms。判"部分保留"，与预期零保留不符，记入挂账。
 - 结论：保留 `max_context` 容量来源；缩配不作为构建档位；2.17× 容量差却带来 114.8× 提速的超线性机理转入后续设计任务隔离。
+
+## §273. D3D12 驻留锁实验轮（2026-12-09 07:48-09:03）
+
+- 动机：同核悬崖机理=进程总提交越 WDDM 预算线（实测 ~15.95-15.97 GiB）按 2MiB 段降级；假设 D3D12 驻留锁（RESIDENCY_PRIORITY_MAXIMUM + DENY_OVERBUDGET）可消除降级。
+- 构建：新树 `build\s6_1208a_d3d12.bat`（带 `-DNINFER_D3D12_RESIDENCY=ON`），源码零改动纯构建旗标；产物 `ninfer-serve.exe` sha16 `D9F149CD19AF8CEF`（691,490,816 B，07:48:09，BUILD-EXIT=0），入 BUILD_LEDGER（commit 6076df2）。
+- 语义核实：`NINFER_D3D12_RESIDENCY` 为编译期宏（CMakeLists.txt:86-89）；运行期激活 = `--wddm-evictable-budget` 且不传 `--wddm-budget-arithmetic-only`（serve_options.cpp:640-643、model_instance.cpp:474-475）；手工预算检查 usable = 16,384 − 512 MiB 地板 = 15,872 MiB，超线静默回退 cudaMalloc（arena.cu:148-157）；锁覆盖全部自持 DeviceArena（arena.cu:420-427）。
+- 四臂实验（08:51-09:03，产物 `work/data/20261209_kvprobe/d3d12lock/`，start_ledger 四条 d3d12_* 条目）：L1c 对照（锁关，A4 参数）TTFT 141.4s；L1（锁开，A4 参数）139.3s；L2（锁开，R3 参数）70.4s；L3（锁开，S2 参数 224K 十二码）221.2s、12/12、consume 132。
+- TELE 独立 NL 采样（Get-Counter Non Local Usage，72 样本）：L1c/L1 完全相同（dedicated 15,853.6 + NL 194.0 MiB 慢态签名）；L2 快态（15,993.7 + 81.6）。
+- 判定：强形式 H-LOCK 证伪（可归因）——悬崖区 KV 堆需求超手工检查线 usable=15,872 → 静默回退 → 锁未绑定 KV → 降级照旧；锁适用域 = 堆可容纳区（本就快态）。L1 与 L1c 唯一差异为旗标，TTFT 差 2.1s（噪声内）、NL 与 dedicated 逐字节相同。
+- 新数据点：L2 总提交 16,075 MiB 为快态（高于 A4 慢态线 15,969）——悬崖触发模型待精化。
+- 待续：路线1 = 预算检查改造（设计单在案，审核中；判据：锁在悬崖区绑定→TTFT 快带/NL 低，OS 拒绝→物理证伪收线）；路线2 = 池杠杆生产化（mc=262144、kv-capacity=115200=池 1,800 页，224K 12/12@222s 与 120K 74s 带均已实证，零源码）。两线并行不冲突。

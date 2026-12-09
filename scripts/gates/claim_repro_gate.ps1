@@ -81,6 +81,11 @@ foreach ($f in $files) {
         # 是目标文件名（常含"退化/卡死"等词），不是本文件做出的归因断言；若按归因词拦，
         # 只能靠改历史文件名绕过。仅 diff 模式过滤新增的链接行，-All/-Paths 审计模式不变。
         $add = @($add | Where-Object { $_ -notmatch '^\+\s*[-*]\s*\[[^\]]+\]\([^)]+\)\s*$' })
+        # 2026-12-09（用户批 #66）：末行换行变化豁免——末行由"无换行"变"有换行"时 git 记为 del+add，
+        # 两行去掉首列前缀后完全相同；只排除这种行对，其余新增行照旧受判（大小写敏感精确匹配）。
+        $delRaw = @(& git -C $root -c core.quotepath=false diff --cached -U0 -- $rel 2>$null) + @(& git -C $root -c core.quotepath=false diff -U0 -- $rel 2>$null)
+        $delTxt = @($delRaw | Where-Object { $_ -match '^-' -and $_ -notmatch '^---' } | ForEach-Object { $_.Substring(1) })
+        if ($delTxt.Count -gt 0) { $add = @($add | Where-Object { $delTxt -cnotcontains $_.Substring(1) }) }
         $txt = ($add -join "`n")
         if (-not $txt) { continue }
     } else {

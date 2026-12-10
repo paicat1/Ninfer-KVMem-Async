@@ -131,3 +131,10 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-feat-serve-split-decode-host-time-by-pool-overrun-st.patch` sha256 `fd05036a3a462dfacadcfe09b407f41fc4569a4b12e399749c08c6fa2c5fc852`
+
+## 追加（publish_engine 20261210_222233）
+
+- 本节起 patches/*.patch 计数 = 55，PATCHSET_FINGERPRINT = `301185CB153F084C542451AF3A320BA6AEF535B87D4A4B0247645D32A3881371`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-feat-serve-record-submit-deficit-and-control-share-i.patch` sha256 `d6d6827ab3d7b66a8356aeea4124c10662800e0aeeba490a33baff65dbf31a32`

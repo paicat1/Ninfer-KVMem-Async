@@ -1,0 +1,189 @@
+From d87a2b38e29580d02717b8aad1f1adba0f15e00f Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Thu, 10 Dec 2026 16:57:04 +0800
+Subject: [PATCH] feat(serve): record submit deficit and control share in
+ engine timing
+
+- ExecutionTiming gains submit_deficit_ns, filled where finish_program_call folds wall time into submit
+- RuntimeHostWorkStats and GenerationEngineTiming carry program_submit_deficit and control_program_submit
+- request_done and throughput host_work expose both; diagnostic only, program_submit semantics unchanged
+---
+ src-tree/fusion-engine-src/include/ninfer/types.h   |  8 ++++++++
+ .../fusion-engine-src/src/runtime/contract/timing.h |  5 +++++
+ .../src/runtime/engine/engine_core.h                | 13 +++++++++++--
+ .../src/runtime/engine/request_record.h             | 10 +++++++++-
+ .../fusion-engine-src/src/serve/request_log.cpp     |  8 ++++++++
+ .../fusion-engine-src/tests/test_host_timing.cpp    |  2 +-
+ 6 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/include/ninfer/types.h b/src-tree/fusion-engine-src/include/ninfer/types.h
+index a9cf4c2..bb2aae5 100644
+--- a/src-tree/fusion-engine-src/include/ninfer/types.h
++++ b/src-tree/fusion-engine-src/include/ninfer/types.h
+@@ -1042,6 +1042,9 @@ struct GenerationEngineTiming {
+     double queue_wait_seconds                   = 0.0;
+     double engine_boundary_exposed_seconds      = 0.0;
+     double program_submit_exposed_seconds       = 0.0;
++    // Diagnostic split of program_submit_exposed_seconds (see RuntimeHostWorkStats).
++    double program_submit_deficit_exposed_seconds = 0.0;
++    double control_program_submit_exposed_seconds = 0.0;
+     double program_post_exposed_seconds         = 0.0;
+     double engine_commit_output_exposed_seconds = 0.0;
+     double engine_maintenance_exposed_seconds   = 0.0;
+@@ -1305,6 +1308,11 @@ struct MemorySummary {
+ struct RuntimeHostWorkStats {
+     std::uint64_t engine_boundary_ns      = 0;
+     std::uint64_t program_submit_ns       = 0;
++    // Wall time folded into program_submit_ns by finish_program_call because nothing else accounted
++    // for it. Diagnostic only: already included in program_submit_ns.
++    std::uint64_t program_submit_deficit_ns = 0;
++    // The share of program_submit_ns spent while the current work class was Control.
++    std::uint64_t control_program_submit_ns = 0;
+     std::uint64_t program_post_ns         = 0;
+     std::uint64_t engine_commit_output_ns = 0;
+     std::uint64_t engine_maintenance_ns   = 0;
+diff --git a/src-tree/fusion-engine-src/src/runtime/contract/timing.h b/src-tree/fusion-engine-src/src/runtime/contract/timing.h
+index db6e4c0..972ab26 100644
+--- a/src-tree/fusion-engine-src/src/runtime/contract/timing.h
++++ b/src-tree/fusion-engine-src/src/runtime/contract/timing.h
+@@ -15,10 +15,15 @@ struct ExecutionTiming {
+     std::uint64_t device_wait_ns = 0;
+     std::uint64_t post_host_ns   = 0;
+ 
++    // Wall time that finish_program_call folded into submit_host_ns because nothing else accounted
++    // for it (engine_core.h). Diagnostic only: not part of host_ns() or elapsed_ns().
++    std::uint64_t submit_deficit_ns = 0;
++
+     ExecutionTiming& operator+=(ExecutionTiming other) noexcept {
+         submit_host_ns += other.submit_host_ns;
+         device_wait_ns += other.device_wait_ns;
+         post_host_ns += other.post_host_ns;
++        submit_deficit_ns += other.submit_deficit_ns;
+         return *this;
+     }
+ 
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h b/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
+index 5e5f0f1..ba1bc6a 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
+@@ -455,6 +455,10 @@ private:
+                                const ActiveExposureSet& exposed) noexcept {
+         RuntimeHostWorkStats& stats = cumulative_stats_.host_work;
+         stats.program_submit_ns += timing.submit_host_ns;
++        stats.program_submit_deficit_ns += timing.submit_deficit_ns;
++        if (current_host_work_class_ == HostWorkClass::Control) {
++            stats.control_program_submit_ns += timing.submit_host_ns;
++        }
+         stats.program_post_ns += timing.post_host_ns;
+         stats.device_wait_ns += timing.device_wait_ns;
+         add_class_host_time(timing.host_ns(), timing.device_wait_ns);
+@@ -462,7 +466,8 @@ private:
+             const ActiveExposure& exposure = exposed.entries[i];
+             RequestHostTiming& request     = exposure.request->host_timing;
+             request.expose_program(timing, current_host_work_class_ == HostWorkClass::Decode &&
+-                                               current_decode_contains(exposure.lane));
++                                               current_decode_contains(exposure.lane),
++                                    current_host_work_class_ == HostWorkClass::Control);
+         }
+         worker_accounted_elapsed_ns_ += timing.elapsed_ns();
+     }
+@@ -472,7 +477,11 @@ private:
+         const std::uint64_t wall     = elapsed_ns(measurement.started, Clock::now());
+         const std::uint64_t nested   = worker_accounted_elapsed_ns_ - measurement.accounted_before;
+         const std::uint64_t observed = timing.elapsed_ns() + nested;
+-        if (wall > observed) { timing.submit_host_ns += wall - observed; }
++        if (wall > observed) {
++            const std::uint64_t deficit = wall - observed;
++            timing.submit_host_ns += deficit;
++            timing.submit_deficit_ns = deficit;
++        }
+         record_program_timing(timing, measurement.exposed);
+     }
+ 
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/request_record.h b/src-tree/fusion-engine-src/src/runtime/engine/request_record.h
+index 8d64926..b79b9a4 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/request_record.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/request_record.h
+@@ -31,6 +31,8 @@ struct RequestHostTiming {
+     std::uint64_t queue_wait_ns                   = 0;
+     std::uint64_t engine_boundary_exposed_ns      = 0;
+     std::uint64_t program_submit_exposed_ns       = 0;
++    std::uint64_t program_submit_deficit_exposed_ns = 0;
++    std::uint64_t control_program_submit_exposed_ns = 0;
+     std::uint64_t program_post_exposed_ns         = 0;
+     std::uint64_t engine_commit_output_exposed_ns = 0;
+     std::uint64_t engine_maintenance_exposed_ns   = 0;
+@@ -57,10 +59,12 @@ struct RequestHostTiming {
+         if (decode_member) { decode_host_exposed_ns += elapsed_ns; }
+     }
+ 
+-    void expose_program(ExecutionTiming timing, bool decode_member) noexcept {
++    void expose_program(ExecutionTiming timing, bool decode_member, bool control_member) noexcept {
+         program_submit_exposed_ns += timing.submit_host_ns;
++        program_submit_deficit_exposed_ns += timing.submit_deficit_ns;
+         program_post_exposed_ns += timing.post_host_ns;
+         device_wait_exposed_ns += timing.device_wait_ns;
++        if (control_member) { control_program_submit_exposed_ns += timing.submit_host_ns; }
+         if (decode_member) {
+             decode_host_exposed_ns += timing.host_ns();
+             decode_device_wait_exposed_ns += timing.device_wait_ns;
+@@ -75,6 +79,10 @@ struct RequestHostTiming {
+                 static_cast<double>(engine_boundary_exposed_ns) * kNanosecondsToSeconds,
+             .program_submit_exposed_seconds =
+                 static_cast<double>(program_submit_exposed_ns) * kNanosecondsToSeconds,
++            .program_submit_deficit_exposed_seconds =
++                static_cast<double>(program_submit_deficit_exposed_ns) * kNanosecondsToSeconds,
++            .control_program_submit_exposed_seconds =
++                static_cast<double>(control_program_submit_exposed_ns) * kNanosecondsToSeconds,
+             .program_post_exposed_seconds =
+                 static_cast<double>(program_post_exposed_ns) * kNanosecondsToSeconds,
+             .engine_commit_output_exposed_seconds =
+diff --git a/src-tree/fusion-engine-src/src/serve/request_log.cpp b/src-tree/fusion-engine-src/src/serve/request_log.cpp
+index 966e7f2..68c7d9b 100644
+--- a/src-tree/fusion-engine-src/src/serve/request_log.cpp
++++ b/src-tree/fusion-engine-src/src/serve/request_log.cpp
+@@ -415,6 +415,8 @@ Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing, bo
+         {"host_exposed_seconds",
+          Json{{"engine_boundary", timing.engine_boundary_exposed_seconds},
+               {"program_submit", timing.program_submit_exposed_seconds},
++              {"program_submit_deficit", timing.program_submit_deficit_exposed_seconds},
++              {"control_program_submit", timing.control_program_submit_exposed_seconds},
+               {"program_post", timing.program_post_exposed_seconds},
+               {"engine_commit_output", timing.engine_commit_output_exposed_seconds},
+               {"engine_maintenance", timing.engine_maintenance_exposed_seconds},
+@@ -439,6 +441,10 @@ ninfer::RuntimeHostWorkStats host_work_delta(const ninfer::RuntimeHostWorkStats&
+         .engine_boundary_ns =
+             monotonic_delta(previous.engine_boundary_ns, current.engine_boundary_ns),
+         .program_submit_ns = monotonic_delta(previous.program_submit_ns, current.program_submit_ns),
++        .program_submit_deficit_ns =
++            monotonic_delta(previous.program_submit_deficit_ns, current.program_submit_deficit_ns),
++        .control_program_submit_ns =
++            monotonic_delta(previous.control_program_submit_ns, current.control_program_submit_ns),
+         .program_post_ns   = monotonic_delta(previous.program_post_ns, current.program_post_ns),
+         .engine_commit_output_ns =
+             monotonic_delta(previous.engine_commit_output_ns, current.engine_commit_output_ns),
+@@ -1049,6 +1055,8 @@ std::string format_throughput_json(const std::string& server_instance_id, std::u
+            {"elapsed_seconds",
+             Json{{"engine_boundary", nanoseconds_to_seconds(host.engine_boundary_ns)},
+                  {"program_submit", nanoseconds_to_seconds(host.program_submit_ns)},
++                 {"program_submit_deficit", nanoseconds_to_seconds(host.program_submit_deficit_ns)},
++                 {"control_program_submit", nanoseconds_to_seconds(host.control_program_submit_ns)},
+                  {"program_post", nanoseconds_to_seconds(host.program_post_ns)},
+                  {"engine_commit_output", nanoseconds_to_seconds(host.engine_commit_output_ns)},
+                  {"engine_maintenance", nanoseconds_to_seconds(host.engine_maintenance_ns)},
+diff --git a/src-tree/fusion-engine-src/tests/test_host_timing.cpp b/src-tree/fusion-engine-src/tests/test_host_timing.cpp
+index 6cc4de7..088ae6a 100644
+--- a/src-tree/fusion-engine-src/tests/test_host_timing.cpp
++++ b/src-tree/fusion-engine-src/tests/test_host_timing.cpp
+@@ -101,7 +101,7 @@ int main() {
+     };
+     for (ninfer::runtime::RequestHostTiming* row : {&batch_row_a, &batch_row_b}) {
+         row->expose_engine(ninfer::runtime::RequestEngineHostPhase::Boundary, 100, true);
+-        row->expose_program(shared_program, true);
++        row->expose_program(shared_program, true, false);
+     }
+     failures += check(batch_row_a.engine_boundary_exposed_ns == 100 &&
+                           batch_row_b.engine_boundary_exposed_ns == 100 &&
+-- 
+2.55.0.windows.4
+

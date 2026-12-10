@@ -9196,3 +9196,4 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 - `logs/serve_20261210_015324.log`（done 行、CMD、ENV）；`work/data/20261210/dsh_verify.json`（399 请求逐条解析）；`work/data/20261210/verify_dsh.py`（解析器）。
 - 引擎件：A03182D0（`Get-FileHash` sha16）；起服 CMD 见日志第 3 行；池 115,200 / 1,800 页见 `capacity |` 行。
 - 引擎树发布机械化 20261210_152959：line-coder390@6bf45c4 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+- 引擎树发布机械化 20261210_222233：line-coder390@d87a2b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

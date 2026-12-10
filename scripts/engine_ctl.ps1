@@ -77,6 +77,9 @@ param(
     [ValidateSet('cpu','resident','overlay','off')][string]$Vision = 'overlay',
 
     [string]$Extra = '',
+    [switch]$ReqLog,             # 2026-12-10: Stage 0 request log, file name carries a timestamp
+                                 #   (reqlog_serve_<port>_<yyyymmdd_HHmmss>.jsonl) so a restart never
+                                 #   appends into the previous instance's file
 [int]$SharedPrefixes = -1,   # -1=不改（保持 :458 写死的 0）；>=0 追加到 argv 末尾覆盖（实验用）
 
     # 2026-11-29 用户令：起服门。与契约(evidence\starts\start_contract.json)不同必须写理由，
@@ -435,6 +438,18 @@ $extraList = @()
 if ($Extra -and $Extra.Trim() -ne '') {
 
     $extraList = @($Extra.Split(',') | Where-Object { $_.Trim() -ne '' } | ForEach-Object { $_.Trim() })
+
+}
+
+if ($ReqLog) {
+
+    $reqlogName = 'reqlog_serve_' + $Port + '_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.jsonl'
+
+    $reqlogPath = Join-Path $root ('work\data\' + $reqlogName)
+
+    $extraList += @('--request-log-jsonl', $reqlogPath, '--request-log-max-mib', '256', '--request-log-keep', '2')
+
+    Write-Output ('reqlog: ' + $reqlogPath)
 
 }
 

@@ -15,10 +15,15 @@ struct ExecutionTiming {
     std::uint64_t device_wait_ns = 0;
     std::uint64_t post_host_ns   = 0;
 
+    // Wall time that finish_program_call folded into submit_host_ns because nothing else accounted
+    // for it (engine_core.h). Diagnostic only: not part of host_ns() or elapsed_ns().
+    std::uint64_t submit_deficit_ns = 0;
+
     ExecutionTiming& operator+=(ExecutionTiming other) noexcept {
         submit_host_ns += other.submit_host_ns;
         device_wait_ns += other.device_wait_ns;
         post_host_ns += other.post_host_ns;
+        submit_deficit_ns += other.submit_deficit_ns;
         return *this;
     }
 

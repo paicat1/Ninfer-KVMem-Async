@@ -1042,6 +1042,9 @@ struct GenerationEngineTiming {
     double queue_wait_seconds                   = 0.0;
     double engine_boundary_exposed_seconds      = 0.0;
     double program_submit_exposed_seconds       = 0.0;
+    // Diagnostic split of program_submit_exposed_seconds (see RuntimeHostWorkStats).
+    double program_submit_deficit_exposed_seconds = 0.0;
+    double control_program_submit_exposed_seconds = 0.0;
     double program_post_exposed_seconds         = 0.0;
     double engine_commit_output_exposed_seconds = 0.0;
     double engine_maintenance_exposed_seconds   = 0.0;
@@ -1305,6 +1308,11 @@ struct MemorySummary {
 struct RuntimeHostWorkStats {
     std::uint64_t engine_boundary_ns      = 0;
     std::uint64_t program_submit_ns       = 0;
+    // Wall time folded into program_submit_ns by finish_program_call because nothing else accounted
+    // for it. Diagnostic only: already included in program_submit_ns.
+    std::uint64_t program_submit_deficit_ns = 0;
+    // The share of program_submit_ns spent while the current work class was Control.
+    std::uint64_t control_program_submit_ns = 0;
     std::uint64_t program_post_ns         = 0;
     std::uint64_t engine_commit_output_ns = 0;
     std::uint64_t engine_maintenance_ns   = 0;

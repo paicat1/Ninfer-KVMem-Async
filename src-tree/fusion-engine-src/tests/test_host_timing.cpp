@@ -101,7 +101,7 @@ int main() {
     };
     for (ninfer::runtime::RequestHostTiming* row : {&batch_row_a, &batch_row_b}) {
         row->expose_engine(ninfer::runtime::RequestEngineHostPhase::Boundary, 100, true);
-        row->expose_program(shared_program, true);
+        row->expose_program(shared_program, true, false);
     }
     failures += check(batch_row_a.engine_boundary_exposed_ns == 100 &&
                           batch_row_b.engine_boundary_exposed_ns == 100 &&

@@ -415,6 +415,8 @@ Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing, bo
         {"host_exposed_seconds",
          Json{{"engine_boundary", timing.engine_boundary_exposed_seconds},
               {"program_submit", timing.program_submit_exposed_seconds},
+              {"program_submit_deficit", timing.program_submit_deficit_exposed_seconds},
+              {"control_program_submit", timing.control_program_submit_exposed_seconds},
               {"program_post", timing.program_post_exposed_seconds},
               {"engine_commit_output", timing.engine_commit_output_exposed_seconds},
               {"engine_maintenance", timing.engine_maintenance_exposed_seconds},
@@ -439,6 +441,10 @@ ninfer::RuntimeHostWorkStats host_work_delta(const ninfer::RuntimeHostWorkStats&
         .engine_boundary_ns =
             monotonic_delta(previous.engine_boundary_ns, current.engine_boundary_ns),
         .program_submit_ns = monotonic_delta(previous.program_submit_ns, current.program_submit_ns),
+        .program_submit_deficit_ns =
+            monotonic_delta(previous.program_submit_deficit_ns, current.program_submit_deficit_ns),
+        .control_program_submit_ns =
+            monotonic_delta(previous.control_program_submit_ns, current.control_program_submit_ns),
         .program_post_ns   = monotonic_delta(previous.program_post_ns, current.program_post_ns),
         .engine_commit_output_ns =
             monotonic_delta(previous.engine_commit_output_ns, current.engine_commit_output_ns),
@@ -1049,6 +1055,8 @@ std::string format_throughput_json(const std::string& server_instance_id, std::u
            {"elapsed_seconds",
             Json{{"engine_boundary", nanoseconds_to_seconds(host.engine_boundary_ns)},
                  {"program_submit", nanoseconds_to_seconds(host.program_submit_ns)},
+                 {"program_submit_deficit", nanoseconds_to_seconds(host.program_submit_deficit_ns)},
+                 {"control_program_submit", nanoseconds_to_seconds(host.control_program_submit_ns)},
                  {"program_post", nanoseconds_to_seconds(host.program_post_ns)},
                  {"engine_commit_output", nanoseconds_to_seconds(host.engine_commit_output_ns)},
                  {"engine_maintenance", nanoseconds_to_seconds(host.engine_maintenance_ns)},

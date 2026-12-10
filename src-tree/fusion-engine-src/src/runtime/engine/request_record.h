@@ -31,6 +31,8 @@ struct RequestHostTiming {
     std::uint64_t queue_wait_ns                   = 0;
     std::uint64_t engine_boundary_exposed_ns      = 0;
     std::uint64_t program_submit_exposed_ns       = 0;
+    std::uint64_t program_submit_deficit_exposed_ns = 0;
+    std::uint64_t control_program_submit_exposed_ns = 0;
     std::uint64_t program_post_exposed_ns         = 0;
     std::uint64_t engine_commit_output_exposed_ns = 0;
     std::uint64_t engine_maintenance_exposed_ns   = 0;
@@ -57,10 +59,12 @@ struct RequestHostTiming {
         if (decode_member) { decode_host_exposed_ns += elapsed_ns; }
     }
 
-    void expose_program(ExecutionTiming timing, bool decode_member) noexcept {
+    void expose_program(ExecutionTiming timing, bool decode_member, bool control_member) noexcept {
         program_submit_exposed_ns += timing.submit_host_ns;
+        program_submit_deficit_exposed_ns += timing.submit_deficit_ns;
         program_post_exposed_ns += timing.post_host_ns;
         device_wait_exposed_ns += timing.device_wait_ns;
+        if (control_member) { control_program_submit_exposed_ns += timing.submit_host_ns; }
         if (decode_member) {
             decode_host_exposed_ns += timing.host_ns();
             decode_device_wait_exposed_ns += timing.device_wait_ns;
@@ -75,6 +79,10 @@ struct RequestHostTiming {
                 static_cast<double>(engine_boundary_exposed_ns) * kNanosecondsToSeconds,
             .program_submit_exposed_seconds =
                 static_cast<double>(program_submit_exposed_ns) * kNanosecondsToSeconds,
+            .program_submit_deficit_exposed_seconds =
+                static_cast<double>(program_submit_deficit_exposed_ns) * kNanosecondsToSeconds,
+            .control_program_submit_exposed_seconds =
+                static_cast<double>(control_program_submit_exposed_ns) * kNanosecondsToSeconds,
             .program_post_exposed_seconds =
                 static_cast<double>(program_post_exposed_ns) * kNanosecondsToSeconds,
             .engine_commit_output_exposed_seconds =

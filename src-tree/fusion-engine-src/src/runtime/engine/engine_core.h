@@ -455,6 +455,10 @@ private:
                                const ActiveExposureSet& exposed) noexcept {
         RuntimeHostWorkStats& stats = cumulative_stats_.host_work;
         stats.program_submit_ns += timing.submit_host_ns;
+        stats.program_submit_deficit_ns += timing.submit_deficit_ns;
+        if (current_host_work_class_ == HostWorkClass::Control) {
+            stats.control_program_submit_ns += timing.submit_host_ns;
+        }
         stats.program_post_ns += timing.post_host_ns;
         stats.device_wait_ns += timing.device_wait_ns;
         add_class_host_time(timing.host_ns(), timing.device_wait_ns);
@@ -462,7 +466,8 @@ private:
             const ActiveExposure& exposure = exposed.entries[i];
             RequestHostTiming& request     = exposure.request->host_timing;
             request.expose_program(timing, current_host_work_class_ == HostWorkClass::Decode &&
-                                               current_decode_contains(exposure.lane));
+                                               current_decode_contains(exposure.lane),
+                                    current_host_work_class_ == HostWorkClass::Control);
         }
         worker_accounted_elapsed_ns_ += timing.elapsed_ns();
     }
@@ -472,7 +477,11 @@ private:
         const std::uint64_t wall     = elapsed_ns(measurement.started, Clock::now());
         const std::uint64_t nested   = worker_accounted_elapsed_ns_ - measurement.accounted_before;
         const std::uint64_t observed = timing.elapsed_ns() + nested;
-        if (wall > observed) { timing.submit_host_ns += wall - observed; }
+        if (wall > observed) {
+            const std::uint64_t deficit = wall - observed;
+            timing.submit_host_ns += deficit;
+            timing.submit_deficit_ns = deficit;
+        }
         record_program_timing(timing, measurement.exposed);
     }
 

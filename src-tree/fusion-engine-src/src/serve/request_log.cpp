@@ -407,7 +407,9 @@ double request_host_exposed_seconds(const ninfer::GenerationEngineTiming& timing
            timing.engine_maintenance_exposed_seconds;
 }
 
-Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing) {
+Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing, bool prompt_over_pool,
+                                std::uint32_t pool_tokens_at_admit) {
+    const double decode_host = timing.decode_host_exposed_seconds;
     return Json{
         {"queue_wait_seconds", timing.queue_wait_seconds},
         {"host_exposed_seconds",
@@ -418,9 +420,15 @@ Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing) {
               {"engine_maintenance", timing.engine_maintenance_exposed_seconds},
               {"total", request_host_exposed_seconds(timing)}}},
         {"device_wait_exposed_seconds", timing.device_wait_exposed_seconds},
-        {"decode", Json{{"host_exposed_seconds", timing.decode_host_exposed_seconds},
+        {"decode", Json{{"host_exposed_seconds", decode_host},
                         {"device_wait_exposed_seconds", timing.decode_device_wait_exposed_seconds},
                         {"rounds", timing.decode_rounds}}},
+        // Two-state split (2026-12-10): decode_host covers submit + post (request_record.h uses
+        // timing.host_ns()). pool_tokens_at_admit == 0 means the pool geometry was unavailable;
+        // such a request counts as in-pool and the coverage check must flag it.
+        {"decode_host_overpool_seconds", prompt_over_pool ? decode_host : 0.0},
+        {"decode_host_inpool_seconds", prompt_over_pool ? 0.0 : decode_host},
+        {"pool_tokens_at_admit", pool_tokens_at_admit},
         {"units", Json{{"prefill", timing.prefill_units}, {"control", timing.control_units}}},
     };
 }
@@ -981,7 +989,12 @@ std::string format_request_done_json(const std::string& server_instance_id, std:
                                     {"staged_bytes", outcome.metrics.overlay_staged_bytes},
                                     {"exclusive_windows",
                                      outcome.metrics.overlay_exclusive_windows}};
-    record["engine_timing"]   = request_engine_timing_json(outcome.metrics.engine_timing);
+    const bool prompt_over_pool =
+        outcome.pool_tokens_at_admit != 0 && outcome.prompt_tokens > 0 &&
+        static_cast<std::uint32_t>(outcome.prompt_tokens) > outcome.pool_tokens_at_admit;
+    record["engine_timing"]   = request_engine_timing_json(outcome.metrics.engine_timing,
+                                                           prompt_over_pool,
+                                                           outcome.pool_tokens_at_admit);
     record["speculative"]     = speculative_json(outcome.metrics);
     record["materialization"] = materialization_json(outcome.metrics.materialization);
     return record.dump();

@@ -302,7 +302,18 @@ constexpr auto kOverPoolInterval = std::chrono::seconds(30);
 // push the first line past the interval and turn the one request that matters into a "suppressed" one.
 void GenerationService::warn_on_prompt_over_pool(std::uint32_t prompt_count) const {
     const PoolSnapshot pool = pool_snapshot();
-    if (pool.pool_pages == 0 || pool.page_tokens == 0 || prompt_count == 0) { return; }
+    if (pool.pool_pages == 0 || pool.page_tokens == 0) {
+        // Silently treating every request as in-pool would lose the over-pool split without a
+        // trace. Emit once so a missing pool geometry is visible in the log, not inferred.
+        static std::once_flag pool_geometry_missing;
+        std::call_once(pool_geometry_missing, [] {
+            write_console_log(ConsoleLogLevel::Warning,
+                              "over-pool accounting disabled: pool geometry unavailable "
+                              "(pool_pages=0 or page_tokens=0)");
+        });
+        return;
+    }
+    if (prompt_count == 0) { return; }
     const std::uint64_t pages =
         1ULL + (static_cast<std::uint64_t>(prompt_count) - 1ULL) / pool.page_tokens;
     if (pages <= pool.pool_pages) { return; }
@@ -558,6 +569,10 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& incomin
             prepared.thinking_budget.reset();
         }
         prepared.prompt_tokens = static_cast<int>(prompt.summary().prompt_tokens);
+        // Two-state accounting for request_log: capture the pool size on the same cold path that
+        // already reads pool_snapshot() for the warning below. Never call pool_snapshot() from a
+        // constructor (2026-10-01: silent death before the worker creates the core program).
+        prepared.pool_tokens_at_admit = pool_snapshot().pool_tokens;
         // Removes the SILENCE around a long prompt whose middle can go missing (see the note on the
         // declaration). Fires before submit, so it lands in the log even if the answer never comes.
         warn_on_prompt_over_pool(prompt.summary().prompt_tokens);
@@ -632,6 +647,7 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     outcome.text                = std::move(result.content);
     outcome.reasoning           = std::move(result.reasoning);
     outcome.prompt_tokens       = static_cast<int>(result.prompt.prompt_tokens);
+    outcome.pool_tokens_at_admit = prepared.pool_tokens_at_admit;
     outcome.completion_tokens   = static_cast<int>(result.generated_token_ids.size());
     outcome.reasoning_tokens    = static_cast<int>(result.reasoning_tokens);
     outcome.thinking            = result.thinking;

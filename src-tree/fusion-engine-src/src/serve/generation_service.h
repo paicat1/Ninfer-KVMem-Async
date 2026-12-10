@@ -81,6 +81,9 @@ struct GenerationOutcome {
     int prompt_tokens     = 0;
     int completion_tokens = 0;
     int reasoning_tokens  = 0;
+    // Device KV pool size at admission (tokens). Zero means the pool geometry was unavailable;
+    // the two-state decode_host split in request_log is disabled for that request.
+    std::uint32_t pool_tokens_at_admit = 0;
     ninfer::ThinkingBudgetStats thinking;
     ninfer::FinishReason finish_reason = ninfer::FinishReason::OutputLimit;
     std::optional<std::string> matched_stop_string;
@@ -115,6 +118,8 @@ struct PreparedRequest {
     double acquisition_seconds = 0.0;
     PromptPreparationStats preparation;
     int prompt_tokens    = 0;
+    // Captured once, right after prepare(), from the cached pool snapshot. See GenerationOutcome.
+    std::uint32_t pool_tokens_at_admit = 0;
     bool enable_thinking = true;
     std::optional<std::uint32_t> thinking_budget;
     std::optional<ninfer::ReasoningEffort> reasoning_effort;

@@ -1,0 +1,129 @@
+From 6bf45c4c8ec509413a9d366cc110f8cf8b8ab060 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Thu, 10 Dec 2026 13:23:35 +0800
+Subject: [PATCH] feat(serve): split decode host time by pool overrun state
+
+- capture pool_tokens_at_admit after prepare, carry it through GenerationOutcome
+- request_done gains decode_host_overpool_seconds, decode_host_inpool_seconds and pool_tokens_at_admit
+- warn once when the pool geometry is unavailable instead of silently counting as in-pool
+---
+ .../src/serve/generation_service.cpp          | 18 +++++++++++++++++-
+ .../src/serve/generation_service.h            |  5 +++++
+ .../src/serve/request_log.cpp                 | 19 ++++++++++++++++---
+ 3 files changed, 38 insertions(+), 4 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/serve/generation_service.cpp b/src-tree/fusion-engine-src/src/serve/generation_service.cpp
+index 75995ca..4e8c249 100644
+--- a/src-tree/fusion-engine-src/src/serve/generation_service.cpp
++++ b/src-tree/fusion-engine-src/src/serve/generation_service.cpp
+@@ -302,7 +302,18 @@ constexpr auto kOverPoolInterval = std::chrono::seconds(30);
+ // push the first line past the interval and turn the one request that matters into a "suppressed" one.
+ void GenerationService::warn_on_prompt_over_pool(std::uint32_t prompt_count) const {
+     const PoolSnapshot pool = pool_snapshot();
+-    if (pool.pool_pages == 0 || pool.page_tokens == 0 || prompt_count == 0) { return; }
++    if (pool.pool_pages == 0 || pool.page_tokens == 0) {
++        // Silently treating every request as in-pool would lose the over-pool split without a
++        // trace. Emit once so a missing pool geometry is visible in the log, not inferred.
++        static std::once_flag pool_geometry_missing;
++        std::call_once(pool_geometry_missing, [] {
++            write_console_log(ConsoleLogLevel::Warning,
++                              "over-pool accounting disabled: pool geometry unavailable "
++                              "(pool_pages=0 or page_tokens=0)");
++        });
++        return;
++    }
++    if (prompt_count == 0) { return; }
+     const std::uint64_t pages =
+         1ULL + (static_cast<std::uint64_t>(prompt_count) - 1ULL) / pool.page_tokens;
+     if (pages <= pool.pool_pages) { return; }
+@@ -558,6 +569,10 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& incomin
+             prepared.thinking_budget.reset();
+         }
+         prepared.prompt_tokens = static_cast<int>(prompt.summary().prompt_tokens);
++        // Two-state accounting for request_log: capture the pool size on the same cold path that
++        // already reads pool_snapshot() for the warning below. Never call pool_snapshot() from a
++        // constructor (2026-10-01: silent death before the worker creates the core program).
++        prepared.pool_tokens_at_admit = pool_snapshot().pool_tokens;
+         // Removes the SILENCE around a long prompt whose middle can go missing (see the note on the
+         // declaration). Fires before submit, so it lands in the log even if the answer never comes.
+         warn_on_prompt_over_pool(prompt.summary().prompt_tokens);
+@@ -632,6 +647,7 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
+     outcome.text                = std::move(result.content);
+     outcome.reasoning           = std::move(result.reasoning);
+     outcome.prompt_tokens       = static_cast<int>(result.prompt.prompt_tokens);
++    outcome.pool_tokens_at_admit = prepared.pool_tokens_at_admit;
+     outcome.completion_tokens   = static_cast<int>(result.generated_token_ids.size());
+     outcome.reasoning_tokens    = static_cast<int>(result.reasoning_tokens);
+     outcome.thinking            = result.thinking;
+diff --git a/src-tree/fusion-engine-src/src/serve/generation_service.h b/src-tree/fusion-engine-src/src/serve/generation_service.h
+index 03c4971..1503003 100644
+--- a/src-tree/fusion-engine-src/src/serve/generation_service.h
++++ b/src-tree/fusion-engine-src/src/serve/generation_service.h
+@@ -81,6 +81,9 @@ struct GenerationOutcome {
+     int prompt_tokens     = 0;
+     int completion_tokens = 0;
+     int reasoning_tokens  = 0;
++    // Device KV pool size at admission (tokens). Zero means the pool geometry was unavailable;
++    // the two-state decode_host split in request_log is disabled for that request.
++    std::uint32_t pool_tokens_at_admit = 0;
+     ninfer::ThinkingBudgetStats thinking;
+     ninfer::FinishReason finish_reason = ninfer::FinishReason::OutputLimit;
+     std::optional<std::string> matched_stop_string;
+@@ -115,6 +118,8 @@ struct PreparedRequest {
+     double acquisition_seconds = 0.0;
+     PromptPreparationStats preparation;
+     int prompt_tokens    = 0;
++    // Captured once, right after prepare(), from the cached pool snapshot. See GenerationOutcome.
++    std::uint32_t pool_tokens_at_admit = 0;
+     bool enable_thinking = true;
+     std::optional<std::uint32_t> thinking_budget;
+     std::optional<ninfer::ReasoningEffort> reasoning_effort;
+diff --git a/src-tree/fusion-engine-src/src/serve/request_log.cpp b/src-tree/fusion-engine-src/src/serve/request_log.cpp
+index 5d88924..966e7f2 100644
+--- a/src-tree/fusion-engine-src/src/serve/request_log.cpp
++++ b/src-tree/fusion-engine-src/src/serve/request_log.cpp
+@@ -407,7 +407,9 @@ double request_host_exposed_seconds(const ninfer::GenerationEngineTiming& timing
+            timing.engine_maintenance_exposed_seconds;
+ }
+ 
+-Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing) {
++Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing, bool prompt_over_pool,
++                                std::uint32_t pool_tokens_at_admit) {
++    const double decode_host = timing.decode_host_exposed_seconds;
+     return Json{
+         {"queue_wait_seconds", timing.queue_wait_seconds},
+         {"host_exposed_seconds",
+@@ -418,9 +420,15 @@ Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing) {
+               {"engine_maintenance", timing.engine_maintenance_exposed_seconds},
+               {"total", request_host_exposed_seconds(timing)}}},
+         {"device_wait_exposed_seconds", timing.device_wait_exposed_seconds},
+-        {"decode", Json{{"host_exposed_seconds", timing.decode_host_exposed_seconds},
++        {"decode", Json{{"host_exposed_seconds", decode_host},
+                         {"device_wait_exposed_seconds", timing.decode_device_wait_exposed_seconds},
+                         {"rounds", timing.decode_rounds}}},
++        // Two-state split (2026-12-10): decode_host covers submit + post (request_record.h uses
++        // timing.host_ns()). pool_tokens_at_admit == 0 means the pool geometry was unavailable;
++        // such a request counts as in-pool and the coverage check must flag it.
++        {"decode_host_overpool_seconds", prompt_over_pool ? decode_host : 0.0},
++        {"decode_host_inpool_seconds", prompt_over_pool ? 0.0 : decode_host},
++        {"pool_tokens_at_admit", pool_tokens_at_admit},
+         {"units", Json{{"prefill", timing.prefill_units}, {"control", timing.control_units}}},
+     };
+ }
+@@ -981,7 +989,12 @@ std::string format_request_done_json(const std::string& server_instance_id, std:
+                                     {"staged_bytes", outcome.metrics.overlay_staged_bytes},
+                                     {"exclusive_windows",
+                                      outcome.metrics.overlay_exclusive_windows}};
+-    record["engine_timing"]   = request_engine_timing_json(outcome.metrics.engine_timing);
++    const bool prompt_over_pool =
++        outcome.pool_tokens_at_admit != 0 && outcome.prompt_tokens > 0 &&
++        static_cast<std::uint32_t>(outcome.prompt_tokens) > outcome.pool_tokens_at_admit;
++    record["engine_timing"]   = request_engine_timing_json(outcome.metrics.engine_timing,
++                                                           prompt_over_pool,
++                                                           outcome.pool_tokens_at_admit);
+     record["speculative"]     = speculative_json(outcome.metrics);
+     record["materialization"] = materialization_json(outcome.metrics.materialization);
+     return record.dump();
+-- 
+2.55.0.windows.4
+

@@ -124,3 +124,10 @@
   - `0002-perf-kvmem-defer-score-sync-out-of-prefill-chunk-add.patch` sha256 `bea78204931887e5da07aa611242dce3e52995121d54e9a73a331f93cefa046a`
   - `0003-feat-arena-log-D3D12-arena-decisions-and-align-manua.patch` sha256 `acc5f5b53aba5e275ba76d359c96101e0875a92ac00d892664898c5dec253f8f`
   - `0004-feat-storage-gate-probe-drop-stderr-logging-behind-N.patch` sha256 `4f2ce97c7e9ece5cff1d1e9ce8f78b2f63511ae319256eb4e64354a72470ca7a`
+
+## 追加（publish_engine 20261210_152959）
+
+- 本节起 patches/*.patch 计数 = 54，PATCHSET_FINGERPRINT = `B6663BB09B5B0CAECEE440396926B6EB408773580895E72BFB0DAF83D76AC90B`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-feat-serve-split-decode-host-time-by-pool-overrun-st.patch` sha256 `fd05036a3a462dfacadcfe09b407f41fc4569a4b12e399749c08c6fa2c5fc852`

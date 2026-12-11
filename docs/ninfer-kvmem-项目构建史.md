@@ -9247,3 +9247,4 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 - reqlog：`work\data\reqlog_serve_8094_20261211_050755.jsonl`（台风港）、`..._102729/104513/105315/114532/115511.jsonl`（五臂）。
 - 判读：`work\data\CODE报告\20261211-I3bP2*.md`、`20261211-召回三臂*.md`、`20261211-臂4*.md`；TELE 底稿 `work\data\TELE报告\20261211-*.md`。
 - 代码：`context.cpp:3216-3248`（步长/选页）、`:1700-1706`（restore Pass A）、`:2663-2670`（负对照开关）；`prefix_index.cpp:159`（断链）。
+- 引擎树发布机械化 20261211_133755：line-coder390@d11d0fe 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

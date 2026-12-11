@@ -1,0 +1,793 @@
+From d11d0fe1a655b321bdc06472c63646a77d0825e5 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Fri, 11 Dec 2026 13:13:06 +0800
+Subject: [PATCH] perf(context-cache): cut per-round retrieval rescan and wire
+ admission diagnostics
+
+- Recompute the retrieval selection every 64 pages of frontier growth instead
+  of every decode round; cold start and a shrunken range still recompute.
+- Reuse the lexical-fallback scratch containers across calls.
+- Record the prefix path walk outcome and carry the admission match/host
+  counters into the request log.
+---
+ .../fusion-engine-src/include/ninfer/types.h  | 30 ++++++++++++
+ .../src/models/qwen3_5/program/decode.cpp     | 49 +++++++++++--------
+ .../program/planning/pressure_planner.cpp     | 32 ++++++++++++
+ .../qwen3_5/program/prefix/hybrid_program.cpp |  9 ++++
+ .../src/models/qwen3_5/program/program.h      |  2 +
+ .../qwen3_5/program/storage/context.cpp       | 38 ++++++++++----
+ .../src/runtime/contract/request.h            | 10 ++++
+ .../src/runtime/contract/resources.h          | 13 +++++
+ .../src/runtime/contract/timing.h             | 14 ++++++
+ .../context_cache/hybrid_resource_manager.h   |  2 +
+ .../context_cache/materialization_planner.h   | 29 +++++++++++
+ .../src/runtime/engine/engine_core.h          | 15 ++++++
+ .../src/runtime/engine/request_record.h       | 24 +++++++++
+ .../src/runtime/prefix_cache/prefix_index.cpp | 33 +++++++++++--
+ .../src/runtime/prefix_cache/prefix_index.h   | 11 +++++
+ .../src/serve/request_log.cpp                 | 23 +++++++++
+ .../fusion-engine-src/src/serve/request_log.h |  2 +-
+ 17 files changed, 301 insertions(+), 35 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/include/ninfer/types.h b/src-tree/fusion-engine-src/include/ninfer/types.h
+index bb2aae5..6848241 100644
+--- a/src-tree/fusion-engine-src/include/ninfer/types.h
++++ b/src-tree/fusion-engine-src/include/ninfer/types.h
+@@ -1051,6 +1051,14 @@ struct GenerationEngineTiming {
+     double device_wait_exposed_seconds          = 0.0;
+     double decode_host_exposed_seconds          = 0.0;
+     double decode_device_wait_exposed_seconds   = 0.0;
++    double decode_program_post_exposed_seconds  = 0.0;
++    // Round-step breakdown of decode rounds (diagnostic only). rows+pre+launch fall in submit,
++    // sync in device wait, harvest in post; they are not a split of program_submit.
++    double decode_step_rows_exposed_seconds     = 0.0;
++    double decode_step_pre_exposed_seconds      = 0.0;
++    double decode_step_launch_exposed_seconds   = 0.0;
++    double decode_step_sync_exposed_seconds     = 0.0;
++    double decode_step_harvest_exposed_seconds  = 0.0;
+     std::uint64_t prefill_units                 = 0;
+     std::uint64_t decode_rounds                 = 0;
+     std::uint64_t control_units                 = 0;
+@@ -1168,6 +1176,12 @@ struct MaterializationDiagnostics {
+     MaterializationStopReason stop_reason    = MaterializationStopReason::NoPressure;
+     bool budget_exhausted                    = false;
+     std::uint32_t selected_degradation_units = 0;
++    // Diagnostic split of selected_degradation_units: counts of change records, never pages.
++    std::uint32_t deg_evict_continuation = 0;
++    std::uint32_t deg_state_changes      = 0;
++    std::uint32_t deg_main_kv_changes    = 0;
++    std::uint32_t deg_backend_kv_changes = 0;
++    std::uint32_t deg_checkpoint_drops   = 0;
+     bool selected_maximal_fallback           = false;
+ 
+     std::uint64_t initial_predicted_total_ns = 0;
+@@ -1189,6 +1203,20 @@ struct MaterializationDiagnostics {
+     std::uint32_t cached_prefix_tokens = 0;
+     std::uint64_t restored_host_bytes  = 0;
+ 
++    // Prefix-index match gates, counted per candidate snapshot examined by this admission.
++    std::uint32_t match_snapshot_beyond_prompt = 0;
++    std::uint32_t match_invalid_snapshot       = 0;
++    std::uint32_t match_tail_mismatch          = 0;
++    // Path walk outcome: a break before the prompt frontier is a content mismatch that the three
++    // candidate gates cannot see (snapshots below the break are never enumerated).
++    std::uint32_t path_matched_blocks = 0;
++    std::uint32_t path_break_at_block = 0;
++
++    // Host-backed accounting, in 64-token blocks (kBlockTokens). `host_reused_blocks` are the
++    // blocks this admission restored from the Host tier. Index-wide eviction and fill-refusal
++    // counts are cumulative and ride the hybrid runtime stats (throughput line).
++    std::uint32_t host_reused_blocks        = 0;
++
+     [[nodiscard]] friend constexpr bool
+     operator==(const MaterializationDiagnostics&,
+                const MaterializationDiagnostics&) noexcept = default;
+@@ -1451,6 +1479,8 @@ struct RuntimeStats {
+     std::uint64_t hybrid_host_used_bytes         = 0;
+     std::uint64_t hybrid_snapshot_hits           = 0;
+     std::uint64_t hybrid_reused_tokens           = 0;
++    std::uint64_t hybrid_device_evicted_blocks   = 0;
++    std::uint64_t hybrid_host_fill_refused_blocks = 0;
+     std::uint64_t hybrid_blocks_inserted         = 0;
+     std::uint64_t hybrid_blocks_reattached       = 0;
+     std::uint64_t hybrid_blocks_duplicate        = 0;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
+index 4b01c18..e4b0bb2 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
+@@ -143,14 +143,12 @@ StepProfileMarks& step_profile_marks() {
+ }
+ 
+ void step_profile_begin(std::chrono::steady_clock::time_point started) {
+-    if (!step_profile_enabled()) { return; }
+     StepProfileMarks& marks = step_profile_marks();
+     marks.t[0]              = started;
+     marks.last              = 0;
+ }
+ 
+ void step_profile_mark(int idx) {
+-    if (!step_profile_enabled()) { return; }
+     if (idx < 1 || idx > 4) { return; }
+     StepProfileMarks& marks = step_profile_marks();
+     marks.t[idx]            = std::chrono::steady_clock::now();
+@@ -163,12 +161,12 @@ StepProfileWindow& step_profile_window(std::size_t kind) {
+ }
+ 
+ void step_profile_record(std::chrono::steady_clock::time_point started,
++                         std::chrono::steady_clock::time_point finished,
+                          const runtime::ExecutionTiming& timing, const char* kind,
+-                         std::size_t kind_index) {
++                         std::size_t kind_index, const double (&segs)[5], bool has_segs) {
+     if (!step_profile_enabled()) { return; }
+     static std::uint64_t g_total_calls = 0;
+     static double g_total_wall = 0.0, g_total_gap = 0.0;
+-    const auto finished = std::chrono::steady_clock::now();
+     const double wall =
+         std::chrono::duration<double, std::milli>(finished - started).count();
+     {
+@@ -187,21 +185,8 @@ void step_profile_record(std::chrono::steady_clock::time_point started,
+     const double wait   = static_cast<double>(timing.device_wait_ns) / 1e6;
+     const double post   = static_cast<double>(timing.post_host_ns) / 1e6;
+     const double rest   = wall > (submit + wait + post) ? wall - (submit + wait + post) : 0.0;
+-    StepProfileMarks& marks = step_profile_marks();
+-    const bool has_segs     = marks.last >= 4;
+-    double segs[5]          = {0.0, 0.0, 0.0, 0.0, 0.0};
+-    if (has_segs) {
+-        const auto seg = [](std::chrono::steady_clock::time_point a,
+-                            std::chrono::steady_clock::time_point b) {
+-            return std::chrono::duration<double, std::milli>(b - a).count();
+-        };
+-        segs[0] = seg(marks.t[0], marks.t[1]);
+-        segs[1] = seg(marks.t[1], marks.t[2]);
+-        segs[2] = seg(marks.t[2], marks.t[3]);
+-        segs[3] = seg(marks.t[3], marks.t[4]);
+-        segs[4] = seg(marks.t[4], finished);
+-        marks.last = -1;
+-    }
++    // Segment values are computed once by step_profile_finish so they can also be returned to the
++    // request timing; record() only consumes them for window aggregation and printing.
+     StepProfileWindow& window = step_profile_window(kind_index);
+     ++window.calls;
+     window.sum_wall += wall;
+@@ -293,7 +278,31 @@ runtime::ExecutionTiming step_profile_finish(runtime::ExecutionTimingRecorder& t
+                                              std::chrono::steady_clock::time_point started,
+                                              const char* kind, std::size_t kind_index) {
+     runtime::ExecutionTiming done = timing.finish();
+-    step_profile_record(started, done, kind, kind_index);
++    const auto finished           = std::chrono::steady_clock::now();
++    StepProfileMarks& marks       = step_profile_marks();
++    const bool has_segs           = marks.last >= 4;
++    double segs[5]                = {0.0, 0.0, 0.0, 0.0, 0.0};
++    if (has_segs) {
++        const auto seg = [](std::chrono::steady_clock::time_point a,
++                            std::chrono::steady_clock::time_point b) {
++            return std::chrono::duration<double, std::milli>(b - a).count();
++        };
++        segs[0] = seg(marks.t[0], marks.t[1]);
++        segs[1] = seg(marks.t[1], marks.t[2]);
++        segs[2] = seg(marks.t[2], marks.t[3]);
++        segs[3] = seg(marks.t[3], marks.t[4]);
++        segs[4] = seg(marks.t[4], finished);
++        const auto to_ns = [](double ms) {
++            return static_cast<std::uint64_t>(ms > 0.0 ? ms * 1.0e6 : 0.0);
++        };
++        done.step_rows_ns    = to_ns(segs[0]);
++        done.step_pre_ns     = to_ns(segs[1]);
++        done.step_launch_ns  = to_ns(segs[2]);
++        done.step_sync_ns    = to_ns(segs[3]);
++        done.step_harvest_ns = to_ns(segs[4]);
++        marks.last           = -1;
++    }
++    step_profile_record(started, finished, done, kind, kind_index, segs, has_segs);
+     return done;
+ }
+ 
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure_planner.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure_planner.cpp
+index 4b57aca..80a0550 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure_planner.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/pressure_planner.cpp
+@@ -848,6 +848,7 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
+     detail::PhysicalDelta approximate_pressure;
+     std::uint32_t total_degradation = 0;
+     std::uint32_t total_dropped     = 0;
++    runtime::DegradationBreakdown total_breakdown;
+     for (std::size_t index = 0; index < options.victims.size(); ++index) {
+         const std::uint16_t choice                   = choices[index];
+         const CandidateVictimOptions& victim_options = options.victims[index];
+@@ -896,6 +897,19 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
+             planning_saturating_u32(static_cast<std::uint64_t>(total_degradation) + units);
+         total_dropped = planning_saturating_u32(static_cast<std::uint64_t>(total_dropped) +
+                                                 decision.checkpoint_drops);
++        total_breakdown.evicts_continuation =
++            planning_saturating_u32(static_cast<std::uint64_t>(total_breakdown.evicts_continuation) +
++                                    (decision.evicts_continuation ? 1U : 0U));
++        total_breakdown.state_changes = planning_saturating_u32(
++            static_cast<std::uint64_t>(total_breakdown.state_changes) + decision.state_changes.size());
++        total_breakdown.main_kv_changes = planning_saturating_u32(
++            static_cast<std::uint64_t>(total_breakdown.main_kv_changes) +
++            decision.main_kv_changes.size());
++        total_breakdown.backend_kv_changes = planning_saturating_u32(
++            static_cast<std::uint64_t>(total_breakdown.backend_kv_changes) +
++            decision.backend_kv_changes.size());
++        total_breakdown.checkpoint_drops = planning_saturating_u32(
++            static_cast<std::uint64_t>(total_breakdown.checkpoint_drops) + decision.checkpoint_drops);
+         guidance_outcomes.push_back(runtime::PressureOwnerOutcome{
+             .owner             = victim_owner.id,
+             .disposition       = decision.evicts_continuation ? runtime::VictimDisposition::Evicted
+@@ -1004,6 +1018,7 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
+         .candidate                  = candidate_ids[candidate_index],
+         .stable_target_ordinal      = ordinal,
+         .degradation_units          = total_degradation,
++        .degradation_breakdown      = total_breakdown,
+         .dropped_checkpoints        = total_dropped,
+         .source_mode                = candidate.source_mode,
+         .checkpoint_changes         = guidance_checkpoint_changes,
+@@ -1048,6 +1063,7 @@ PressurePlanningSessionImpl::assess(qwen3_5::PressureTargetHandle target) {
+     std::uint64_t projection_work   = 1;
+     std::uint32_t total_degradation = 0;
+     std::uint32_t total_dropped     = 0;
++    runtime::DegradationBreakdown total_breakdown;
+     for (std::size_t index = 0; index < options.victims.size(); ++index) {
+         const std::uint16_t choice                   = choices[index];
+         const CandidateVictimOptions& victim_options = options.victims[index];
+@@ -1075,6 +1091,21 @@ PressurePlanningSessionImpl::assess(qwen3_5::PressureTargetHandle target) {
+             planning_saturating_u32(static_cast<std::uint64_t>(total_degradation) + units);
+         total_dropped =
+             planning_saturating_u32(static_cast<std::uint64_t>(total_dropped) + dropped);
++        total_breakdown.evicts_continuation =
++            planning_saturating_u32(static_cast<std::uint64_t>(total_breakdown.evicts_continuation) +
++                                    (decision->evicts_continuation ? 1U : 0U));
++        total_breakdown.state_changes = planning_saturating_u32(
++            static_cast<std::uint64_t>(total_breakdown.state_changes) +
++            decision->state_changes.size());
++        total_breakdown.main_kv_changes = planning_saturating_u32(
++            static_cast<std::uint64_t>(total_breakdown.main_kv_changes) +
++            decision->main_kv_changes.size());
++        total_breakdown.backend_kv_changes = planning_saturating_u32(
++            static_cast<std::uint64_t>(total_breakdown.backend_kv_changes) +
++            decision->backend_kv_changes.size());
++        total_breakdown.checkpoint_drops = planning_saturating_u32(
++            static_cast<std::uint64_t>(total_breakdown.checkpoint_drops) +
++            decision->checkpoint_drops);
+         assessment_outcomes.push_back(runtime::PressureOwnerOutcome{
+             .owner             = owner.id,
+             .disposition       = decision->evicts_continuation ? runtime::VictimDisposition::Evicted
+@@ -1200,6 +1231,7 @@ PressurePlanningSessionImpl::assess(qwen3_5::PressureTargetHandle target) {
+         .candidate             = candidate_ids[node.candidate_index],
+         .stable_target_ordinal = node.stable_ordinal,
+         .degradation_units     = total_degradation,
++        .degradation_breakdown = total_breakdown,
+         .dropped_checkpoints   = total_dropped,
+         .projection_work       = projection_work,
+         .assessment_digest     = digest,
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefix/hybrid_program.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefix/hybrid_program.cpp
+index cb2b861..d770406 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefix/hybrid_program.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefix/hybrid_program.cpp
+@@ -329,6 +329,11 @@ HybridAdmissionQuote ProgramImpl::hybrid_quote(const PreparedPromptData& prompt,
+         hybrid_prompt_keys(prompt, hashes, extras);
+         pc::MatchResult match       = index.match(prompt.token_ids, hashes, extras, n);
+         quote->cached_prefix_tokens = static_cast<std::uint32_t>(match.path.size()) * kBlock;
++        quote->summary.match_snapshot_beyond_prompt = match.snapshot_beyond_prompt;
++        quote->summary.match_invalid_snapshot       = match.invalid_snapshot;
++        quote->summary.match_tail_mismatch          = match.tail_mismatch;
++        quote->summary.path_matched_blocks          = match.path_matched_blocks;
++        quote->summary.path_break_at_block          = match.path_break_at_block;
+         const std::vector<VisionTokenRange> ranges =
+             prompt.vision_items.empty() ? std::vector<VisionTokenRange>{} : vision_ranges(prompt);
+         std::erase_if(match.candidates, [&](const pc::MatchCandidate& candidate) {
+@@ -345,6 +350,8 @@ HybridAdmissionQuote ProgramImpl::hybrid_quote(const PreparedPromptData& prompt,
+             const std::span<const pc::NodeRef> path(match.path.data(), candidate.path_blocks);
+             if (fits(&candidate, path)) {
+                 selected = candidate;
++                quote->summary.host_reused_blocks =
++                    static_cast<std::uint32_t>(candidate.host_only_blocks);
+                 break;
+             }
+         }
+@@ -1431,6 +1438,8 @@ HybridPrefixCacheStats ProgramImpl::hybrid_stats() const noexcept {
+     out.host_write_bytes                = counters.host_write_bytes;
+     out.host_restore_bytes              = counters.host_restore_bytes;
+     out.evicted_blocks                  = counters.evicted_blocks;
++    out.device_evicted_blocks           = index.device_block_evictions;
++    out.host_fill_refused_blocks        = index.host_fill_refused_blocks;
+     out.host_snapshot_evictions         = index.host_snapshot_evictions;
+     out.host_dead_reclaims              = index.host_dead_reclaims;
+     out.unbacked_node_losses            = index.unbacked_node_losses;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program.h b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program.h
+index a644276..9cbd744 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program.h
+@@ -268,6 +268,8 @@ struct HybridPrefixCacheStats {
+     std::uint64_t host_write_bytes           = 0;
+     std::uint64_t host_restore_bytes         = 0;
+     std::uint64_t evicted_blocks             = 0;
++    std::uint64_t device_evicted_blocks      = 0;
++    std::uint64_t host_fill_refused_blocks   = 0;
+     std::uint64_t host_snapshot_evictions    = 0;
+     std::uint64_t host_dead_reclaims         = 0;
+     std::uint64_t unbacked_node_losses       = 0;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index d7b2b9f..adebfa6 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -1967,14 +1967,21 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
+     }
+     if (query.empty()) { return selected; }
+     const std::size_t page_size = static_cast<std::size_t>(kPagedKVPageSize);
+-    std::vector<std::vector<TokenId>> page_tokens;
+-    page_tokens.reserve(end - begin);
+-    std::unordered_map<TokenId, std::uint32_t> document_frequency;
++    // Reused across calls: this fallback runs on the decode hot path, and per-call allocation of
++    // the outer vector plus one vector per page was a large constant factor.
++    static thread_local std::vector<std::vector<TokenId>> page_tokens;
++    static thread_local std::unordered_map<TokenId, std::uint32_t> document_frequency;
++    static thread_local std::unordered_map<TokenId, double> weight;
++    page_tokens.resize(static_cast<std::size_t>(end - begin));
++    for (auto& tokens_of_page : page_tokens) { tokens_of_page.clear(); }
++    document_frequency.clear();
++    weight.clear();
++    std::size_t used_pages = 0;
+     for (std::uint32_t page = begin; page < end; ++page) {
+         const std::size_t first = static_cast<std::size_t>(page) * page_size;
+         if (first >= sequence.ledger.size()) { break; }
+         const std::size_t last = std::min(first + page_size, sequence.ledger.size());
+-        std::vector<TokenId> distinct;
++        std::vector<TokenId>& distinct = page_tokens[used_pages++];
+         for (std::size_t index = first; index < last; ++index) {
+             const TokenId token = sequence.ledger[index];
+             if (query.count(token) == 0) { continue; }
+@@ -1982,11 +1989,12 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
+             distinct.push_back(token);
+         }
+         for (const TokenId token : distinct) { ++document_frequency[token]; }
+-        page_tokens.push_back(std::move(distinct));
+     }
++    page_tokens.resize(used_pages);
+     const double documents = static_cast<double>(page_tokens.size());
+-    std::unordered_map<TokenId, double> weight;
+-    weight.reserve(document_frequency.size() * 2 + 1);
++    if (weight.bucket_count() < document_frequency.size() * 2 + 1) {
++        weight.reserve(document_frequency.size() * 2 + 1);
++    }
+     for (const auto& entry : document_frequency) {
+         weight.emplace(entry.first,
+                        std::log((documents + 1.0) / (static_cast<double>(entry.second) + 1.0)) + 1.0);
+@@ -3213,8 +3221,18 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
+         }
+         ring_profile_enter();
+         const std::uint32_t mapped_now = text_kv_addresses->mapped_pages(sequence.kv->text);
++        // Recompute the retrieval set at most every kScoredPageStride pages of growth. The
++        // selection stays valid within one stride (the hysteresis this path already relies on),
++        // and the alternative -- exact equality against a frontier that advances every round --
++        // rescored the whole mapped range on every decode step. Cold start and a shrunken range
++        // still recompute immediately.
++        constexpr std::uint32_t kScoredPageStride = 64U;
++        const bool shrank = mapped_now < sequence.ring_scored_mapped;
++        const std::uint32_t scored_growth =
++            mapped_now > sequence.ring_scored_mapped ? mapped_now - sequence.ring_scored_mapped
++                                                     : 0U;
+         if (budget != 0 && mapped_now > sink_pages &&
+-            (mapped_now != sequence.ring_scored_mapped || sequence.ring_keep.empty())) {
++            (sequence.ring_keep.empty() || shrank || scored_growth >= kScoredPageStride)) {
+             // 2026-11-27 诊断接线：SCORE_DUMP 的导出函数此前**没有调用点**（死代码），
+         //   在选页前补一次调用，开关 NINFER_TERNARY_KVMEM_SCORE_DUMP 才真正生效。
+         ops::detail::kvmem_score_dump_if_requested("text_prefill");
+@@ -3230,7 +3248,9 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
+         preferred = select_retrieval_pages(sequence, sink_pages, mapped_now, budget);
+             sequence.ring_keep          = preferred;
+             sequence.ring_scored_mapped = mapped_now;
+-        } else if (mapped_now == sequence.ring_scored_mapped) {
++        } else if (!sequence.ring_keep.empty()) {
++            // Within one stride of growth (or a non-shrinking frontier): the previous selection
++            // is still the one to use.
+             preferred = sequence.ring_keep;
+         } else {
+             // Fresh or shrunken range (e.g. a recycled lane): no hysteresis applies.
+diff --git a/src-tree/fusion-engine-src/src/runtime/contract/request.h b/src-tree/fusion-engine-src/src/runtime/contract/request.h
+index 861df47..008d2e7 100644
+--- a/src-tree/fusion-engine-src/src/runtime/contract/request.h
++++ b/src-tree/fusion-engine-src/src/runtime/contract/request.h
+@@ -70,6 +70,16 @@ struct RequestPlanSummary {
+     PrefixReusePath prefix_reuse_path     = PrefixReusePath::Root;
+     std::uint64_t service_work_quanta     = 0;
+     bool publish_continuation             = true;
++    // Hybrid admission diagnostics carried with the summary: prefix-index match gate counts and
++    // the blocks restored from the Host tier by this admission.
++    std::uint32_t match_snapshot_beyond_prompt = 0;
++    std::uint32_t match_invalid_snapshot       = 0;
++    std::uint32_t match_tail_mismatch          = 0;
++    std::uint32_t host_reused_blocks           = 0;
++    // Prefix-index path walk diagnostics: how many full blocks matched before the walk stopped,
++    // and the block index it stopped at (== matched when the walk ran to the prompt frontier).
++    std::uint32_t path_matched_blocks          = 0;
++    std::uint32_t path_break_at_block          = 0;
+ };
+ 
+ } // namespace ninfer::runtime
+diff --git a/src-tree/fusion-engine-src/src/runtime/contract/resources.h b/src-tree/fusion-engine-src/src/runtime/contract/resources.h
+index e18aa38..324e81e 100644
+--- a/src-tree/fusion-engine-src/src/runtime/contract/resources.h
++++ b/src-tree/fusion-engine-src/src/runtime/contract/resources.h
+@@ -333,6 +333,17 @@ struct PressureConstructionOptionId {
+     std::uint32_t index             = 0;
+ };
+ 
++// Diagnostic split of PressureTarget::degradation_units. Every field is a count of change
++// records (never pages or tokens): continuation evictions, state changes, Main-KV changes,
++// backend-KV changes, and dropped checkpoints.
++struct DegradationBreakdown {
++    std::uint32_t evicts_continuation = 0;
++    std::uint32_t state_changes       = 0;
++    std::uint32_t main_kv_changes     = 0;
++    std::uint32_t backend_kv_changes  = 0;
++    std::uint32_t checkpoint_drops    = 0;
++};
++
+ // The spans are borrowed from a PressurePlanningSession scratch generation and remain valid only
+ // until the next session operation.  The common planner folds them immediately into owning values.
+ struct PressureTargetGuidance {
+@@ -342,6 +353,7 @@ struct PressureTargetGuidance {
+     PlanningCandidateId candidate;
+     std::uint32_t stable_target_ordinal = 0;
+     std::uint32_t degradation_units     = 0;
++    DegradationBreakdown degradation_breakdown;
+     std::uint32_t dropped_checkpoints   = 0;
+     PrivateSourceMode source_mode       = PrivateSourceMode::ConsumeToActive;
+     std::span<const PressureCheckpointOutcome> checkpoint_changes;
+@@ -369,6 +381,7 @@ struct PressureTargetAssessment {
+     PlanningCandidateId candidate;
+     std::uint32_t stable_target_ordinal = 0;
+     std::uint32_t degradation_units     = 0;
++    DegradationBreakdown degradation_breakdown;
+     std::uint32_t dropped_checkpoints   = 0;
+     std::uint64_t projection_work       = 0;
+     std::uint64_t assessment_digest     = 0;
+diff --git a/src-tree/fusion-engine-src/src/runtime/contract/timing.h b/src-tree/fusion-engine-src/src/runtime/contract/timing.h
+index 972ab26..e72a0e2 100644
+--- a/src-tree/fusion-engine-src/src/runtime/contract/timing.h
++++ b/src-tree/fusion-engine-src/src/runtime/contract/timing.h
+@@ -19,11 +19,25 @@ struct ExecutionTiming {
+     // for it (engine_core.h). Diagnostic only: not part of host_ns() or elapsed_ns().
+     std::uint64_t submit_deficit_ns = 0;
+ 
++    // Round-step breakdown (diagnostic only, decode rounds with step marks). The five segments
++    // partition the round wall clock: rows+pre+launch fall in submit, sync in wait, harvest in
++    // post. They are NOT a split of submit_host_ns.
++    std::uint64_t step_rows_ns    = 0;
++    std::uint64_t step_pre_ns     = 0;
++    std::uint64_t step_launch_ns  = 0;
++    std::uint64_t step_sync_ns    = 0;
++    std::uint64_t step_harvest_ns = 0;
++
+     ExecutionTiming& operator+=(ExecutionTiming other) noexcept {
+         submit_host_ns += other.submit_host_ns;
+         device_wait_ns += other.device_wait_ns;
+         post_host_ns += other.post_host_ns;
+         submit_deficit_ns += other.submit_deficit_ns;
++        step_rows_ns += other.step_rows_ns;
++        step_pre_ns += other.step_pre_ns;
++        step_launch_ns += other.step_launch_ns;
++        step_sync_ns += other.step_sync_ns;
++        step_harvest_ns += other.step_harvest_ns;
+         return *this;
+     }
+ 
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/hybrid_resource_manager.h b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/hybrid_resource_manager.h
+index 104d0f1..d3b6ecc 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/hybrid_resource_manager.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/hybrid_resource_manager.h
+@@ -347,6 +347,8 @@ public:
+         out.hybrid_host_write_bytes        = hybrid.host_write_bytes;
+         out.hybrid_host_restore_bytes      = hybrid.host_restore_bytes;
+         out.hybrid_evicted_blocks          = hybrid.evicted_blocks;
++        out.hybrid_device_evicted_blocks   = hybrid.device_evicted_blocks;
++        out.hybrid_host_fill_refused_blocks = hybrid.host_fill_refused_blocks;
+         out.hybrid_host_snapshot_evictions = hybrid.host_snapshot_evictions;
+         out.hybrid_host_dead_reclaims      = hybrid.host_dead_reclaims;
+         out.hybrid_unbacked_node_losses    = hybrid.unbacked_node_losses;
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/materialization_planner.h b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/materialization_planner.h
+index 3e4d91a..8980cc2 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/context_cache/materialization_planner.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/context_cache/materialization_planner.h
+@@ -1084,6 +1084,11 @@ private:
+         std::uint64_t newest_affected_hit_epoch = 0;
+         std::uint32_t owner_evictions           = 0;
+         std::uint32_t checkpoint_drops          = 0;
++        DegradationBreakdown degradation_breakdown;
++        std::uint32_t match_snapshot_beyond_prompt = 0;
++        std::uint32_t match_invalid_snapshot       = 0;
++        std::uint32_t match_tail_mismatch          = 0;
++        std::uint32_t host_reused_blocks           = 0;
+         std::uint32_t copy_operations           = 0;
+         std::uint64_t transferred_bytes         = 0;
+         std::uint64_t remaining_text_prefill    = 0;
+@@ -1168,6 +1173,7 @@ private:
+         std::uint32_t owner_evictions           = 0;
+         std::uint32_t checkpoint_drops          = 0;
+         std::uint32_t degradation_units         = 0;
++        DegradationBreakdown degradation_breakdown;
+         std::uint64_t estimated_immediate_ns    = 0;
+         std::uint32_t copy_operations           = 0;
+         std::uint64_t transferred_bytes         = 0;
+@@ -1321,6 +1327,7 @@ private:
+         cost.requires_exact_feedback   = guidance.physical.requires_exact_feedback;
+         cost.checkpoint_drops          = guidance.dropped_checkpoints;
+         cost.degradation_units         = guidance.degradation_units;
++        cost.degradation_breakdown     = guidance.degradation_breakdown;
+         cost.estimated_immediate_ns    = priced.immediate_ns;
+         cost.copy_operations           = priced.copy_operations;
+         cost.transferred_bytes         = priced.transferred_bytes;
+@@ -1423,6 +1430,14 @@ private:
+         cost.candidate_ordinal       = candidate.stable_ordinal;
+         cost.target_ordinal          = assessment.stable_target_ordinal;
+         cost.checkpoint_drops        = assessment.dropped_checkpoints;
++        cost.degradation_breakdown   = assessment.degradation_breakdown;
++        if (candidate.candidate != nullptr) {
++            const runtime::RequestPlanSummary& summary = candidate.candidate->summary();
++            cost.match_snapshot_beyond_prompt = summary.match_snapshot_beyond_prompt;
++            cost.match_invalid_snapshot       = summary.match_invalid_snapshot;
++            cost.match_tail_mismatch          = summary.match_tail_mismatch;
++            cost.host_reused_blocks           = summary.host_reused_blocks;
++        }
+ 
+         for (const PressureOwnerOutcome& outcome : assessment.owner_outcomes) {
+             const MaterializationOwnerPolicy* policy =
+@@ -1634,8 +1649,22 @@ private:
+             .stop_reason                = reason,
+             .budget_exhausted           = budget_exhausted,
+             .selected_degradation_units = degradation_units,
++            .deg_evict_continuation     = cost.degradation_breakdown.evicts_continuation,
++            .deg_state_changes          = cost.degradation_breakdown.state_changes,
++            .deg_main_kv_changes        = cost.degradation_breakdown.main_kv_changes,
++            .deg_backend_kv_changes     = cost.degradation_breakdown.backend_kv_changes,
++            .deg_checkpoint_drops       = cost.degradation_breakdown.checkpoint_drops,
+             .selected_maximal_fallback  = maximal_fallback,
+             .initial_predicted_total_ns = cost.total_ns,
++            // The planner's diagnostics is the object that reaches the request log; the hybrid
++            // transaction's own copies are overwritten by this one. Both values are already on
++            // the folded cost of the selected target.
++            .cached_prefix_tokens = cost.reused_prompt_tokens,
++            .restored_host_bytes  = cost.transferred_bytes,
++            .match_snapshot_beyond_prompt = cost.match_snapshot_beyond_prompt,
++            .match_invalid_snapshot       = cost.match_invalid_snapshot,
++            .match_tail_mismatch          = cost.match_tail_mismatch,
++            .host_reused_blocks           = cost.host_reused_blocks,
+         };
+     }
+ 
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h b/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
+index ba1bc6a..390b19e 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/engine_core.h
+@@ -1718,6 +1718,21 @@ private:
+                     request->backfill_epoch              = control.protection_epoch;
+                     request->backfill_class              = control.backfill_class;
+                     request->materialization_diagnostics = terminal.diagnostics;
++                    // The planner's diagnostics do not see the admission quote (candidates come
++                    // from inspect_admission), so the quote-carried match accounting is merged
++                    // here, where both are in scope.
++                    request->materialization_diagnostics.match_snapshot_beyond_prompt =
++                        control.summary.match_snapshot_beyond_prompt;
++                    request->materialization_diagnostics.match_invalid_snapshot =
++                        control.summary.match_invalid_snapshot;
++                    request->materialization_diagnostics.match_tail_mismatch =
++                        control.summary.match_tail_mismatch;
++                    request->materialization_diagnostics.host_reused_blocks =
++                        control.summary.host_reused_blocks;
++                    request->materialization_diagnostics.path_matched_blocks =
++                        control.summary.path_matched_blocks;
++                    request->materialization_diagnostics.path_break_at_block =
++                        control.summary.path_break_at_block;
+                     request->model_state                 = EngineRequestState::Prefill;
+                     request->host_timing.queue_wait_ns =
+                         elapsed_ns(request->submitted, Clock::now());
+diff --git a/src-tree/fusion-engine-src/src/runtime/engine/request_record.h b/src-tree/fusion-engine-src/src/runtime/engine/request_record.h
+index b79b9a4..b78eaed 100644
+--- a/src-tree/fusion-engine-src/src/runtime/engine/request_record.h
++++ b/src-tree/fusion-engine-src/src/runtime/engine/request_record.h
+@@ -39,6 +39,12 @@ struct RequestHostTiming {
+     std::uint64_t device_wait_exposed_ns          = 0;
+     std::uint64_t decode_host_exposed_ns          = 0;
+     std::uint64_t decode_device_wait_exposed_ns   = 0;
++    std::uint64_t decode_program_post_exposed_ns  = 0;
++    std::uint64_t decode_step_rows_exposed_ns     = 0;
++    std::uint64_t decode_step_pre_exposed_ns      = 0;
++    std::uint64_t decode_step_launch_exposed_ns   = 0;
++    std::uint64_t decode_step_sync_exposed_ns     = 0;
++    std::uint64_t decode_step_harvest_exposed_ns  = 0;
+     std::uint64_t prefill_units                   = 0;
+     std::uint64_t decode_rounds                   = 0;
+     std::uint64_t control_units                   = 0;
+@@ -68,6 +74,12 @@ struct RequestHostTiming {
+         if (decode_member) {
+             decode_host_exposed_ns += timing.host_ns();
+             decode_device_wait_exposed_ns += timing.device_wait_ns;
++            decode_program_post_exposed_ns += timing.post_host_ns;
++            decode_step_rows_exposed_ns += timing.step_rows_ns;
++            decode_step_pre_exposed_ns += timing.step_pre_ns;
++            decode_step_launch_exposed_ns += timing.step_launch_ns;
++            decode_step_sync_exposed_ns += timing.step_sync_ns;
++            decode_step_harvest_exposed_ns += timing.step_harvest_ns;
+         }
+     }
+ 
+@@ -95,6 +107,18 @@ struct RequestHostTiming {
+                 static_cast<double>(decode_host_exposed_ns) * kNanosecondsToSeconds,
+             .decode_device_wait_exposed_seconds =
+                 static_cast<double>(decode_device_wait_exposed_ns) * kNanosecondsToSeconds,
++            .decode_program_post_exposed_seconds =
++                static_cast<double>(decode_program_post_exposed_ns) * kNanosecondsToSeconds,
++            .decode_step_rows_exposed_seconds =
++                static_cast<double>(decode_step_rows_exposed_ns) * kNanosecondsToSeconds,
++            .decode_step_pre_exposed_seconds =
++                static_cast<double>(decode_step_pre_exposed_ns) * kNanosecondsToSeconds,
++            .decode_step_launch_exposed_seconds =
++                static_cast<double>(decode_step_launch_exposed_ns) * kNanosecondsToSeconds,
++            .decode_step_sync_exposed_seconds =
++                static_cast<double>(decode_step_sync_exposed_ns) * kNanosecondsToSeconds,
++            .decode_step_harvest_exposed_seconds =
++                static_cast<double>(decode_step_harvest_exposed_ns) * kNanosecondsToSeconds,
+             .prefill_units = prefill_units,
+             .decode_rounds = decode_rounds,
+             .control_units = control_units,
+diff --git a/src-tree/fusion-engine-src/src/runtime/prefix_cache/prefix_index.cpp b/src-tree/fusion-engine-src/src/runtime/prefix_cache/prefix_index.cpp
+index 1e89bdf..70da92d 100644
+--- a/src-tree/fusion-engine-src/src/runtime/prefix_cache/prefix_index.cpp
++++ b/src-tree/fusion-engine-src/src/runtime/prefix_cache/prefix_index.cpp
+@@ -151,12 +151,17 @@ MatchResult PrefixCacheIndex::match(std::span<const TokenId> tokens,
+     std::vector<std::uint32_t> host_only;
+     std::vector<std::uint32_t> filling;
+     NodeRef parent;
++    bool path_broke = false;
+     for (std::uint32_t block = 0; block < max_blocks && block < block_hashes.size(); ++block) {
+         const std::uint64_t extra = block_extras.empty() ? 0ULL : block_extras[block];
+         const auto child          = find_child(
+             parent, block_hashes[block],
+             tokens.subspan(static_cast<std::size_t>(block) * kBlockTokens, kBlockTokens), extra);
+-        if (!child) { break; }
++        if (!child) {
++            result.path_break_at_block = block;
++            path_broke                 = true;
++            break;
++        }
+         const Node& node                    = nodes_[child->index];
+         const std::uint32_t prior_host_only = host_only.empty() ? 0U : host_only.back();
+         const std::uint32_t prior_filling   = filling.empty() ? 0U : filling.back();
+@@ -165,11 +170,23 @@ MatchResult PrefixCacheIndex::match(std::span<const TokenId> tokens,
+         result.path.push_back(*child);
+         parent = *child;
+     }
++    result.path_matched_blocks = static_cast<std::uint32_t>(result.path.size());
++    if (!path_broke) {
++        result.path_break_at_block = static_cast<std::uint32_t>(result.path.size());
++    }
+ 
+     auto consider = [&](std::uint32_t snapshot_index, std::uint32_t path_blocks) {
+         const Snapshot& snapshot = snapshots_[snapshot_index];
+-        if (snapshot.frontier > max_frontier || !snapshot_valid(snapshot) ||
+-            !tail_matches(snapshot, tokens)) {
++        if (snapshot.frontier > max_frontier) {
++            ++result.snapshot_beyond_prompt;
++            return;
++        }
++        if (!snapshot_valid(snapshot)) {
++            ++result.invalid_snapshot;
++            return;
++        }
++        if (!tail_matches(snapshot, tokens)) {
++            ++result.tail_mismatch;
+             return;
+         }
+         MatchCandidate candidate;
+@@ -646,9 +663,15 @@ std::optional<std::uint32_t> PrefixCacheIndex::begin_host_fill(NodeRef ref) {
+     if (node.device != CopyState::Resident || node.host != CopyState::Absent || node.pins == 0) {
+         invariant("prefix cache host fill requires a pinned device-only node");
+     }
+-    if (!config_.host_blocks) { return std::nullopt; }
++    if (!config_.host_blocks) {
++        ++counters_.host_fill_refused_blocks;
++        return std::nullopt;
++    }
+     std::vector<std::uint32_t> slab;
+-    if (!allocate_slabs(1, slab, kNoId)) { return std::nullopt; }
++    if (!allocate_slabs(1, slab, kNoId)) {
++        ++counters_.host_fill_refused_blocks;
++        return std::nullopt;
++    }
+     Node& filled     = nodes_[ref.index];
+     filled.host      = CopyState::Filling;
+     filled.host_slab = slab.front();
+diff --git a/src-tree/fusion-engine-src/src/runtime/prefix_cache/prefix_index.h b/src-tree/fusion-engine-src/src/runtime/prefix_cache/prefix_index.h
+index f8cc643..f8f41ff 100644
+--- a/src-tree/fusion-engine-src/src/runtime/prefix_cache/prefix_index.h
++++ b/src-tree/fusion-engine-src/src/runtime/prefix_cache/prefix_index.h
+@@ -105,6 +105,16 @@ struct MatchCandidate {
+ struct MatchResult {
+     std::vector<NodeRef> path;              // matched full blocks in prompt order
+     std::vector<MatchCandidate> candidates; // valid snapshots, deepest first
++    // Diagnostic gate counts, one per candidate snapshot rejected by that gate (a snapshot can be
++    // rejected by only the first gate it hits, in this order).
++    std::uint32_t snapshot_beyond_prompt = 0;
++    std::uint32_t invalid_snapshot       = 0;
++    std::uint32_t tail_mismatch          = 0;
++    // Path walk outcome: blocks matched before the walk stopped, and where it stopped. A stop
++    // before the prompt frontier is a content mismatch that no candidate gate can see, because
++    // snapshots below the break are never enumerated.
++    std::uint32_t path_matched_blocks = 0;
++    std::uint32_t path_break_at_block = 0;
+ };
+ 
+ struct AdmissionChoice {
+@@ -172,6 +182,7 @@ struct PrefixIndexStats {
+     std::uint32_t host_free_slabs         = 0;
+     std::uint32_t free_device_slots       = 0;
+     std::uint64_t device_block_evictions  = 0;
++    std::uint64_t host_fill_refused_blocks = 0;
+     std::uint64_t unbacked_node_losses    = 0;
+     std::uint64_t host_dead_reclaims      = 0;
+     std::uint64_t host_snapshot_evictions = 0;
+diff --git a/src-tree/fusion-engine-src/src/serve/request_log.cpp b/src-tree/fusion-engine-src/src/serve/request_log.cpp
+index 68c7d9b..2a543c4 100644
+--- a/src-tree/fusion-engine-src/src/serve/request_log.cpp
++++ b/src-tree/fusion-engine-src/src/serve/request_log.cpp
+@@ -374,6 +374,19 @@ Json materialization_json(const ninfer::MaterializationDiagnostics& diagnostics)
+         {"stop_reason", ninfer::materialization_stop_reason_name(diagnostics.stop_reason)},
+         {"budget_exhausted", diagnostics.budget_exhausted},
+         {"selected_degradation_units", diagnostics.selected_degradation_units},
++        {"degradation_split",
++         Json{{"evict_continuation", diagnostics.deg_evict_continuation},
++              {"state_changes", diagnostics.deg_state_changes},
++              {"main_kv_changes", diagnostics.deg_main_kv_changes},
++              {"backend_kv_changes", diagnostics.deg_backend_kv_changes},
++              {"checkpoint_drops", diagnostics.deg_checkpoint_drops}}},
++        {"match_gates",
++         Json{{"snapshot_beyond_prompt", diagnostics.match_snapshot_beyond_prompt},
++              {"invalid_snapshot", diagnostics.match_invalid_snapshot},
++              {"tail_mismatch", diagnostics.match_tail_mismatch},
++              {"path_matched_blocks", diagnostics.path_matched_blocks},
++              {"path_break_at_block", diagnostics.path_break_at_block}}},
++        {"host_reused_blocks", diagnostics.host_reused_blocks},
+         {"selected_maximal_fallback", diagnostics.selected_maximal_fallback},
+         {"initial_predicted_total_ns", diagnostics.initial_predicted_total_ns},
+         {"first_improvement_ns", diagnostics.first_improvement_ns
+@@ -424,6 +437,13 @@ Json request_engine_timing_json(const ninfer::GenerationEngineTiming& timing, bo
+         {"device_wait_exposed_seconds", timing.device_wait_exposed_seconds},
+         {"decode", Json{{"host_exposed_seconds", decode_host},
+                         {"device_wait_exposed_seconds", timing.decode_device_wait_exposed_seconds},
++                        {"program_post_exposed_seconds",
++                         timing.decode_program_post_exposed_seconds},
++                        {"step_rows_exposed_seconds", timing.decode_step_rows_exposed_seconds},
++                        {"step_pre_exposed_seconds", timing.decode_step_pre_exposed_seconds},
++                        {"step_launch_exposed_seconds", timing.decode_step_launch_exposed_seconds},
++                        {"step_sync_exposed_seconds", timing.decode_step_sync_exposed_seconds},
++                        {"step_harvest_exposed_seconds", timing.decode_step_harvest_exposed_seconds},
+                         {"rounds", timing.decode_rounds}}},
+         // Two-state split (2026-12-10): decode_host covers submit + post (request_record.h uses
+         // timing.host_ns()). pool_tokens_at_admit == 0 means the pool geometry was unavailable;
+@@ -1240,6 +1260,9 @@ std::string format_throughput_json(const std::string& server_instance_id, std::u
+                  {"host_write_bytes", delta(&RuntimeStats::hybrid_host_write_bytes)},
+                  {"host_restore_bytes", delta(&RuntimeStats::hybrid_host_restore_bytes)},
+                  {"evicted_blocks", delta(&RuntimeStats::hybrid_evicted_blocks)},
++                 {"device_evicted_blocks", delta(&RuntimeStats::hybrid_device_evicted_blocks)},
++                 {"host_fill_refused_blocks",
++                  delta(&RuntimeStats::hybrid_host_fill_refused_blocks)},
+                  {"host_snapshot_evictions", delta(&RuntimeStats::hybrid_host_snapshot_evictions)},
+                  {"host_dead_reclaims", delta(&RuntimeStats::hybrid_host_dead_reclaims)},
+                  {"unbacked_node_losses", delta(&RuntimeStats::hybrid_unbacked_node_losses)}};
+diff --git a/src-tree/fusion-engine-src/src/serve/request_log.h b/src-tree/fusion-engine-src/src/serve/request_log.h
+index 54c76b2..5a68193 100644
+--- a/src-tree/fusion-engine-src/src/serve/request_log.h
++++ b/src-tree/fusion-engine-src/src/serve/request_log.h
+@@ -24,7 +24,7 @@ namespace ninfer::serve {
+ // fields repeat_channel / repeat_tokens / repeat_uniq8 / repeat_dup8 / repeat_max8 (S6, B24 direction 3).
+ // Additive only -- no existing key changed type or meaning -- but a consumer that pins this number is
+ // exactly the consumer that needs to know the shape moved, so it moves with the shape.
+-inline constexpr int kRequestLogSchemaVersion        = 28;
++inline constexpr int kRequestLogSchemaVersion        = 29;
+ inline constexpr const char* kRequestLogArtifactType = "ninfer_serve_request_log";
+ 
+ struct ServerLogEnvironment {
+-- 
+2.55.0.windows.4
+

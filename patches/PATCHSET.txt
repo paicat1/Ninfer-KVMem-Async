@@ -138,3 +138,10 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-feat-serve-record-submit-deficit-and-control-share-i.patch` sha256 `d6d6827ab3d7b66a8356aeea4124c10662800e0aeeba490a33baff65dbf31a32`
+
+## 追加（publish_engine 20261211_133755）
+
+- 本节起 patches/*.patch 计数 = 56，PATCHSET_FINGERPRINT = `25C2466DCDFE4A2C5B77738EDF6A63255929C23FD67350F25A0913EA3FD69011`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-perf-context-cache-cut-per-round-retrieval-rescan-an.patch` sha256 `ed1d51cf44a4637f6c9d49c6e50c03a459387167987830b51737033c8256a4c8`

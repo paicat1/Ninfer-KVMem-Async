@@ -848,6 +848,7 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
     detail::PhysicalDelta approximate_pressure;
     std::uint32_t total_degradation = 0;
     std::uint32_t total_dropped     = 0;
+    runtime::DegradationBreakdown total_breakdown;
     for (std::size_t index = 0; index < options.victims.size(); ++index) {
         const std::uint16_t choice                   = choices[index];
         const CandidateVictimOptions& victim_options = options.victims[index];
@@ -896,6 +897,19 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
             planning_saturating_u32(static_cast<std::uint64_t>(total_degradation) + units);
         total_dropped = planning_saturating_u32(static_cast<std::uint64_t>(total_dropped) +
                                                 decision.checkpoint_drops);
+        total_breakdown.evicts_continuation =
+            planning_saturating_u32(static_cast<std::uint64_t>(total_breakdown.evicts_continuation) +
+                                    (decision.evicts_continuation ? 1U : 0U));
+        total_breakdown.state_changes = planning_saturating_u32(
+            static_cast<std::uint64_t>(total_breakdown.state_changes) + decision.state_changes.size());
+        total_breakdown.main_kv_changes = planning_saturating_u32(
+            static_cast<std::uint64_t>(total_breakdown.main_kv_changes) +
+            decision.main_kv_changes.size());
+        total_breakdown.backend_kv_changes = planning_saturating_u32(
+            static_cast<std::uint64_t>(total_breakdown.backend_kv_changes) +
+            decision.backend_kv_changes.size());
+        total_breakdown.checkpoint_drops = planning_saturating_u32(
+            static_cast<std::uint64_t>(total_breakdown.checkpoint_drops) + decision.checkpoint_drops);
         guidance_outcomes.push_back(runtime::PressureOwnerOutcome{
             .owner             = victim_owner.id,
             .disposition       = decision.evicts_continuation ? runtime::VictimDisposition::Evicted
@@ -1004,6 +1018,7 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
         .candidate                  = candidate_ids[candidate_index],
         .stable_target_ordinal      = ordinal,
         .degradation_units          = total_degradation,
+        .degradation_breakdown      = total_breakdown,
         .dropped_checkpoints        = total_dropped,
         .source_mode                = candidate.source_mode,
         .checkpoint_changes         = guidance_checkpoint_changes,
@@ -1048,6 +1063,7 @@ PressurePlanningSessionImpl::assess(qwen3_5::PressureTargetHandle target) {
     std::uint64_t projection_work   = 1;
     std::uint32_t total_degradation = 0;
     std::uint32_t total_dropped     = 0;
+    runtime::DegradationBreakdown total_breakdown;
     for (std::size_t index = 0; index < options.victims.size(); ++index) {
         const std::uint16_t choice                   = choices[index];
         const CandidateVictimOptions& victim_options = options.victims[index];
@@ -1075,6 +1091,21 @@ PressurePlanningSessionImpl::assess(qwen3_5::PressureTargetHandle target) {
             planning_saturating_u32(static_cast<std::uint64_t>(total_degradation) + units);
         total_dropped =
             planning_saturating_u32(static_cast<std::uint64_t>(total_dropped) + dropped);
+        total_breakdown.evicts_continuation =
+            planning_saturating_u32(static_cast<std::uint64_t>(total_breakdown.evicts_continuation) +
+                                    (decision->evicts_continuation ? 1U : 0U));
+        total_breakdown.state_changes = planning_saturating_u32(
+            static_cast<std::uint64_t>(total_breakdown.state_changes) +
+            decision->state_changes.size());
+        total_breakdown.main_kv_changes = planning_saturating_u32(
+            static_cast<std::uint64_t>(total_breakdown.main_kv_changes) +
+            decision->main_kv_changes.size());
+        total_breakdown.backend_kv_changes = planning_saturating_u32(
+            static_cast<std::uint64_t>(total_breakdown.backend_kv_changes) +
+            decision->backend_kv_changes.size());
+        total_breakdown.checkpoint_drops = planning_saturating_u32(
+            static_cast<std::uint64_t>(total_breakdown.checkpoint_drops) +
+            decision->checkpoint_drops);
         assessment_outcomes.push_back(runtime::PressureOwnerOutcome{
             .owner             = owner.id,
             .disposition       = decision->evicts_continuation ? runtime::VictimDisposition::Evicted
@@ -1200,6 +1231,7 @@ PressurePlanningSessionImpl::assess(qwen3_5::PressureTargetHandle target) {
         .candidate             = candidate_ids[node.candidate_index],
         .stable_target_ordinal = node.stable_ordinal,
         .degradation_units     = total_degradation,
+        .degradation_breakdown = total_breakdown,
         .dropped_checkpoints   = total_dropped,
         .projection_work       = projection_work,
         .assessment_digest     = digest,

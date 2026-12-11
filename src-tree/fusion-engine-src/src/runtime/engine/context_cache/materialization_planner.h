@@ -1084,6 +1084,11 @@ private:
         std::uint64_t newest_affected_hit_epoch = 0;
         std::uint32_t owner_evictions           = 0;
         std::uint32_t checkpoint_drops          = 0;
+        DegradationBreakdown degradation_breakdown;
+        std::uint32_t match_snapshot_beyond_prompt = 0;
+        std::uint32_t match_invalid_snapshot       = 0;
+        std::uint32_t match_tail_mismatch          = 0;
+        std::uint32_t host_reused_blocks           = 0;
         std::uint32_t copy_operations           = 0;
         std::uint64_t transferred_bytes         = 0;
         std::uint64_t remaining_text_prefill    = 0;
@@ -1168,6 +1173,7 @@ private:
         std::uint32_t owner_evictions           = 0;
         std::uint32_t checkpoint_drops          = 0;
         std::uint32_t degradation_units         = 0;
+        DegradationBreakdown degradation_breakdown;
         std::uint64_t estimated_immediate_ns    = 0;
         std::uint32_t copy_operations           = 0;
         std::uint64_t transferred_bytes         = 0;
@@ -1321,6 +1327,7 @@ private:
         cost.requires_exact_feedback   = guidance.physical.requires_exact_feedback;
         cost.checkpoint_drops          = guidance.dropped_checkpoints;
         cost.degradation_units         = guidance.degradation_units;
+        cost.degradation_breakdown     = guidance.degradation_breakdown;
         cost.estimated_immediate_ns    = priced.immediate_ns;
         cost.copy_operations           = priced.copy_operations;
         cost.transferred_bytes         = priced.transferred_bytes;
@@ -1423,6 +1430,14 @@ private:
         cost.candidate_ordinal       = candidate.stable_ordinal;
         cost.target_ordinal          = assessment.stable_target_ordinal;
         cost.checkpoint_drops        = assessment.dropped_checkpoints;
+        cost.degradation_breakdown   = assessment.degradation_breakdown;
+        if (candidate.candidate != nullptr) {
+            const runtime::RequestPlanSummary& summary = candidate.candidate->summary();
+            cost.match_snapshot_beyond_prompt = summary.match_snapshot_beyond_prompt;
+            cost.match_invalid_snapshot       = summary.match_invalid_snapshot;
+            cost.match_tail_mismatch          = summary.match_tail_mismatch;
+            cost.host_reused_blocks           = summary.host_reused_blocks;
+        }
 
         for (const PressureOwnerOutcome& outcome : assessment.owner_outcomes) {
             const MaterializationOwnerPolicy* policy =
@@ -1634,8 +1649,22 @@ private:
             .stop_reason                = reason,
             .budget_exhausted           = budget_exhausted,
             .selected_degradation_units = degradation_units,
+            .deg_evict_continuation     = cost.degradation_breakdown.evicts_continuation,
+            .deg_state_changes          = cost.degradation_breakdown.state_changes,
+            .deg_main_kv_changes        = cost.degradation_breakdown.main_kv_changes,
+            .deg_backend_kv_changes     = cost.degradation_breakdown.backend_kv_changes,
+            .deg_checkpoint_drops       = cost.degradation_breakdown.checkpoint_drops,
             .selected_maximal_fallback  = maximal_fallback,
             .initial_predicted_total_ns = cost.total_ns,
+            // The planner's diagnostics is the object that reaches the request log; the hybrid
+            // transaction's own copies are overwritten by this one. Both values are already on
+            // the folded cost of the selected target.
+            .cached_prefix_tokens = cost.reused_prompt_tokens,
+            .restored_host_bytes  = cost.transferred_bytes,
+            .match_snapshot_beyond_prompt = cost.match_snapshot_beyond_prompt,
+            .match_invalid_snapshot       = cost.match_invalid_snapshot,
+            .match_tail_mismatch          = cost.match_tail_mismatch,
+            .host_reused_blocks           = cost.host_reused_blocks,
         };
     }
 

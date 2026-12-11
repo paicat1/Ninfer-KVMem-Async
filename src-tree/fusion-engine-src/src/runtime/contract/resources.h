@@ -333,6 +333,17 @@ struct PressureConstructionOptionId {
     std::uint32_t index             = 0;
 };
 
+// Diagnostic split of PressureTarget::degradation_units. Every field is a count of change
+// records (never pages or tokens): continuation evictions, state changes, Main-KV changes,
+// backend-KV changes, and dropped checkpoints.
+struct DegradationBreakdown {
+    std::uint32_t evicts_continuation = 0;
+    std::uint32_t state_changes       = 0;
+    std::uint32_t main_kv_changes     = 0;
+    std::uint32_t backend_kv_changes  = 0;
+    std::uint32_t checkpoint_drops    = 0;
+};
+
 // The spans are borrowed from a PressurePlanningSession scratch generation and remain valid only
 // until the next session operation.  The common planner folds them immediately into owning values.
 struct PressureTargetGuidance {
@@ -342,6 +353,7 @@ struct PressureTargetGuidance {
     PlanningCandidateId candidate;
     std::uint32_t stable_target_ordinal = 0;
     std::uint32_t degradation_units     = 0;
+    DegradationBreakdown degradation_breakdown;
     std::uint32_t dropped_checkpoints   = 0;
     PrivateSourceMode source_mode       = PrivateSourceMode::ConsumeToActive;
     std::span<const PressureCheckpointOutcome> checkpoint_changes;
@@ -369,6 +381,7 @@ struct PressureTargetAssessment {
     PlanningCandidateId candidate;
     std::uint32_t stable_target_ordinal = 0;
     std::uint32_t degradation_units     = 0;
+    DegradationBreakdown degradation_breakdown;
     std::uint32_t dropped_checkpoints   = 0;
     std::uint64_t projection_work       = 0;
     std::uint64_t assessment_digest     = 0;

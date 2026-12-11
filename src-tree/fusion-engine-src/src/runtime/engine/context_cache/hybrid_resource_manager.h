@@ -347,6 +347,8 @@ public:
         out.hybrid_host_write_bytes        = hybrid.host_write_bytes;
         out.hybrid_host_restore_bytes      = hybrid.host_restore_bytes;
         out.hybrid_evicted_blocks          = hybrid.evicted_blocks;
+        out.hybrid_device_evicted_blocks   = hybrid.device_evicted_blocks;
+        out.hybrid_host_fill_refused_blocks = hybrid.host_fill_refused_blocks;
         out.hybrid_host_snapshot_evictions = hybrid.host_snapshot_evictions;
         out.hybrid_host_dead_reclaims      = hybrid.host_dead_reclaims;
         out.hybrid_unbacked_node_losses    = hybrid.unbacked_node_losses;

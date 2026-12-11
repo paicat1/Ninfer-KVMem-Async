@@ -105,6 +105,16 @@ struct MatchCandidate {
 struct MatchResult {
     std::vector<NodeRef> path;              // matched full blocks in prompt order
     std::vector<MatchCandidate> candidates; // valid snapshots, deepest first
+    // Diagnostic gate counts, one per candidate snapshot rejected by that gate (a snapshot can be
+    // rejected by only the first gate it hits, in this order).
+    std::uint32_t snapshot_beyond_prompt = 0;
+    std::uint32_t invalid_snapshot       = 0;
+    std::uint32_t tail_mismatch          = 0;
+    // Path walk outcome: blocks matched before the walk stopped, and where it stopped. A stop
+    // before the prompt frontier is a content mismatch that no candidate gate can see, because
+    // snapshots below the break are never enumerated.
+    std::uint32_t path_matched_blocks = 0;
+    std::uint32_t path_break_at_block = 0;
 };
 
 struct AdmissionChoice {
@@ -172,6 +182,7 @@ struct PrefixIndexStats {
     std::uint32_t host_free_slabs         = 0;
     std::uint32_t free_device_slots       = 0;
     std::uint64_t device_block_evictions  = 0;
+    std::uint64_t host_fill_refused_blocks = 0;
     std::uint64_t unbacked_node_losses    = 0;
     std::uint64_t host_dead_reclaims      = 0;
     std::uint64_t host_snapshot_evictions = 0;

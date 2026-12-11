@@ -329,6 +329,11 @@ HybridAdmissionQuote ProgramImpl::hybrid_quote(const PreparedPromptData& prompt,
         hybrid_prompt_keys(prompt, hashes, extras);
         pc::MatchResult match       = index.match(prompt.token_ids, hashes, extras, n);
         quote->cached_prefix_tokens = static_cast<std::uint32_t>(match.path.size()) * kBlock;
+        quote->summary.match_snapshot_beyond_prompt = match.snapshot_beyond_prompt;
+        quote->summary.match_invalid_snapshot       = match.invalid_snapshot;
+        quote->summary.match_tail_mismatch          = match.tail_mismatch;
+        quote->summary.path_matched_blocks          = match.path_matched_blocks;
+        quote->summary.path_break_at_block          = match.path_break_at_block;
         const std::vector<VisionTokenRange> ranges =
             prompt.vision_items.empty() ? std::vector<VisionTokenRange>{} : vision_ranges(prompt);
         std::erase_if(match.candidates, [&](const pc::MatchCandidate& candidate) {
@@ -345,6 +350,8 @@ HybridAdmissionQuote ProgramImpl::hybrid_quote(const PreparedPromptData& prompt,
             const std::span<const pc::NodeRef> path(match.path.data(), candidate.path_blocks);
             if (fits(&candidate, path)) {
                 selected = candidate;
+                quote->summary.host_reused_blocks =
+                    static_cast<std::uint32_t>(candidate.host_only_blocks);
                 break;
             }
         }
@@ -1431,6 +1438,8 @@ HybridPrefixCacheStats ProgramImpl::hybrid_stats() const noexcept {
     out.host_write_bytes                = counters.host_write_bytes;
     out.host_restore_bytes              = counters.host_restore_bytes;
     out.evicted_blocks                  = counters.evicted_blocks;
+    out.device_evicted_blocks           = index.device_block_evictions;
+    out.host_fill_refused_blocks        = index.host_fill_refused_blocks;
     out.host_snapshot_evictions         = index.host_snapshot_evictions;
     out.host_dead_reclaims              = index.host_dead_reclaims;
     out.unbacked_node_losses            = index.unbacked_node_losses;

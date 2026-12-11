@@ -268,6 +268,8 @@ struct HybridPrefixCacheStats {
     std::uint64_t host_write_bytes           = 0;
     std::uint64_t host_restore_bytes         = 0;
     std::uint64_t evicted_blocks             = 0;
+    std::uint64_t device_evicted_blocks      = 0;
+    std::uint64_t host_fill_refused_blocks   = 0;
     std::uint64_t host_snapshot_evictions    = 0;
     std::uint64_t host_dead_reclaims         = 0;
     std::uint64_t unbacked_node_losses       = 0;

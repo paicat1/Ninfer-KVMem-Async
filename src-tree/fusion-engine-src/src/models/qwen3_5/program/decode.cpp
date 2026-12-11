@@ -143,14 +143,12 @@ StepProfileMarks& step_profile_marks() {
 }
 
 void step_profile_begin(std::chrono::steady_clock::time_point started) {
-    if (!step_profile_enabled()) { return; }
     StepProfileMarks& marks = step_profile_marks();
     marks.t[0]              = started;
     marks.last              = 0;
 }
 
 void step_profile_mark(int idx) {
-    if (!step_profile_enabled()) { return; }
     if (idx < 1 || idx > 4) { return; }
     StepProfileMarks& marks = step_profile_marks();
     marks.t[idx]            = std::chrono::steady_clock::now();
@@ -163,12 +161,12 @@ StepProfileWindow& step_profile_window(std::size_t kind) {
 }
 
 void step_profile_record(std::chrono::steady_clock::time_point started,
+                         std::chrono::steady_clock::time_point finished,
                          const runtime::ExecutionTiming& timing, const char* kind,
-                         std::size_t kind_index) {
+                         std::size_t kind_index, const double (&segs)[5], bool has_segs) {
     if (!step_profile_enabled()) { return; }
     static std::uint64_t g_total_calls = 0;
     static double g_total_wall = 0.0, g_total_gap = 0.0;
-    const auto finished = std::chrono::steady_clock::now();
     const double wall =
         std::chrono::duration<double, std::milli>(finished - started).count();
     {
@@ -187,21 +185,8 @@ void step_profile_record(std::chrono::steady_clock::time_point started,
     const double wait   = static_cast<double>(timing.device_wait_ns) / 1e6;
     const double post   = static_cast<double>(timing.post_host_ns) / 1e6;
     const double rest   = wall > (submit + wait + post) ? wall - (submit + wait + post) : 0.0;
-    StepProfileMarks& marks = step_profile_marks();
-    const bool has_segs     = marks.last >= 4;
-    double segs[5]          = {0.0, 0.0, 0.0, 0.0, 0.0};
-    if (has_segs) {
-        const auto seg = [](std::chrono::steady_clock::time_point a,
-                            std::chrono::steady_clock::time_point b) {
-            return std::chrono::duration<double, std::milli>(b - a).count();
-        };
-        segs[0] = seg(marks.t[0], marks.t[1]);
-        segs[1] = seg(marks.t[1], marks.t[2]);
-        segs[2] = seg(marks.t[2], marks.t[3]);
-        segs[3] = seg(marks.t[3], marks.t[4]);
-        segs[4] = seg(marks.t[4], finished);
-        marks.last = -1;
-    }
+    // Segment values are computed once by step_profile_finish so they can also be returned to the
+    // request timing; record() only consumes them for window aggregation and printing.
     StepProfileWindow& window = step_profile_window(kind_index);
     ++window.calls;
     window.sum_wall += wall;
@@ -293,7 +278,31 @@ runtime::ExecutionTiming step_profile_finish(runtime::ExecutionTimingRecorder& t
                                              std::chrono::steady_clock::time_point started,
                                              const char* kind, std::size_t kind_index) {
     runtime::ExecutionTiming done = timing.finish();
-    step_profile_record(started, done, kind, kind_index);
+    const auto finished           = std::chrono::steady_clock::now();
+    StepProfileMarks& marks       = step_profile_marks();
+    const bool has_segs           = marks.last >= 4;
+    double segs[5]                = {0.0, 0.0, 0.0, 0.0, 0.0};
+    if (has_segs) {
+        const auto seg = [](std::chrono::steady_clock::time_point a,
+                            std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        segs[0] = seg(marks.t[0], marks.t[1]);
+        segs[1] = seg(marks.t[1], marks.t[2]);
+        segs[2] = seg(marks.t[2], marks.t[3]);
+        segs[3] = seg(marks.t[3], marks.t[4]);
+        segs[4] = seg(marks.t[4], finished);
+        const auto to_ns = [](double ms) {
+            return static_cast<std::uint64_t>(ms > 0.0 ? ms * 1.0e6 : 0.0);
+        };
+        done.step_rows_ns    = to_ns(segs[0]);
+        done.step_pre_ns     = to_ns(segs[1]);
+        done.step_launch_ns  = to_ns(segs[2]);
+        done.step_sync_ns    = to_ns(segs[3]);
+        done.step_harvest_ns = to_ns(segs[4]);
+        marks.last           = -1;
+    }
+    step_profile_record(started, finished, done, kind, kind_index, segs, has_segs);
     return done;
 }
 

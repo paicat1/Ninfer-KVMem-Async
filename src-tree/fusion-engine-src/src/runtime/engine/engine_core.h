@@ -1718,6 +1718,21 @@ private:
                     request->backfill_epoch              = control.protection_epoch;
                     request->backfill_class              = control.backfill_class;
                     request->materialization_diagnostics = terminal.diagnostics;
+                    // The planner's diagnostics do not see the admission quote (candidates come
+                    // from inspect_admission), so the quote-carried match accounting is merged
+                    // here, where both are in scope.
+                    request->materialization_diagnostics.match_snapshot_beyond_prompt =
+                        control.summary.match_snapshot_beyond_prompt;
+                    request->materialization_diagnostics.match_invalid_snapshot =
+                        control.summary.match_invalid_snapshot;
+                    request->materialization_diagnostics.match_tail_mismatch =
+                        control.summary.match_tail_mismatch;
+                    request->materialization_diagnostics.host_reused_blocks =
+                        control.summary.host_reused_blocks;
+                    request->materialization_diagnostics.path_matched_blocks =
+                        control.summary.path_matched_blocks;
+                    request->materialization_diagnostics.path_break_at_block =
+                        control.summary.path_break_at_block;
                     request->model_state                 = EngineRequestState::Prefill;
                     request->host_timing.queue_wait_ns =
                         elapsed_ns(request->submitted, Clock::now());

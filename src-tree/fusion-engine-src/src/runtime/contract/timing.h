@@ -19,11 +19,25 @@ struct ExecutionTiming {
     // for it (engine_core.h). Diagnostic only: not part of host_ns() or elapsed_ns().
     std::uint64_t submit_deficit_ns = 0;
 
+    // Round-step breakdown (diagnostic only, decode rounds with step marks). The five segments
+    // partition the round wall clock: rows+pre+launch fall in submit, sync in wait, harvest in
+    // post. They are NOT a split of submit_host_ns.
+    std::uint64_t step_rows_ns    = 0;
+    std::uint64_t step_pre_ns     = 0;
+    std::uint64_t step_launch_ns  = 0;
+    std::uint64_t step_sync_ns    = 0;
+    std::uint64_t step_harvest_ns = 0;
+
     ExecutionTiming& operator+=(ExecutionTiming other) noexcept {
         submit_host_ns += other.submit_host_ns;
         device_wait_ns += other.device_wait_ns;
         post_host_ns += other.post_host_ns;
         submit_deficit_ns += other.submit_deficit_ns;
+        step_rows_ns += other.step_rows_ns;
+        step_pre_ns += other.step_pre_ns;
+        step_launch_ns += other.step_launch_ns;
+        step_sync_ns += other.step_sync_ns;
+        step_harvest_ns += other.step_harvest_ns;
         return *this;
     }
 

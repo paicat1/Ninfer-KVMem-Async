@@ -151,12 +151,17 @@ MatchResult PrefixCacheIndex::match(std::span<const TokenId> tokens,
     std::vector<std::uint32_t> host_only;
     std::vector<std::uint32_t> filling;
     NodeRef parent;
+    bool path_broke = false;
     for (std::uint32_t block = 0; block < max_blocks && block < block_hashes.size(); ++block) {
         const std::uint64_t extra = block_extras.empty() ? 0ULL : block_extras[block];
         const auto child          = find_child(
             parent, block_hashes[block],
             tokens.subspan(static_cast<std::size_t>(block) * kBlockTokens, kBlockTokens), extra);
-        if (!child) { break; }
+        if (!child) {
+            result.path_break_at_block = block;
+            path_broke                 = true;
+            break;
+        }
         const Node& node                    = nodes_[child->index];
         const std::uint32_t prior_host_only = host_only.empty() ? 0U : host_only.back();
         const std::uint32_t prior_filling   = filling.empty() ? 0U : filling.back();
@@ -165,11 +170,23 @@ MatchResult PrefixCacheIndex::match(std::span<const TokenId> tokens,
         result.path.push_back(*child);
         parent = *child;
     }
+    result.path_matched_blocks = static_cast<std::uint32_t>(result.path.size());
+    if (!path_broke) {
+        result.path_break_at_block = static_cast<std::uint32_t>(result.path.size());
+    }
 
     auto consider = [&](std::uint32_t snapshot_index, std::uint32_t path_blocks) {
         const Snapshot& snapshot = snapshots_[snapshot_index];
-        if (snapshot.frontier > max_frontier || !snapshot_valid(snapshot) ||
-            !tail_matches(snapshot, tokens)) {
+        if (snapshot.frontier > max_frontier) {
+            ++result.snapshot_beyond_prompt;
+            return;
+        }
+        if (!snapshot_valid(snapshot)) {
+            ++result.invalid_snapshot;
+            return;
+        }
+        if (!tail_matches(snapshot, tokens)) {
+            ++result.tail_mismatch;
             return;
         }
         MatchCandidate candidate;
@@ -646,9 +663,15 @@ std::optional<std::uint32_t> PrefixCacheIndex::begin_host_fill(NodeRef ref) {
     if (node.device != CopyState::Resident || node.host != CopyState::Absent || node.pins == 0) {
         invariant("prefix cache host fill requires a pinned device-only node");
     }
-    if (!config_.host_blocks) { return std::nullopt; }
+    if (!config_.host_blocks) {
+        ++counters_.host_fill_refused_blocks;
+        return std::nullopt;
+    }
     std::vector<std::uint32_t> slab;
-    if (!allocate_slabs(1, slab, kNoId)) { return std::nullopt; }
+    if (!allocate_slabs(1, slab, kNoId)) {
+        ++counters_.host_fill_refused_blocks;
+        return std::nullopt;
+    }
     Node& filled     = nodes_[ref.index];
     filled.host      = CopyState::Filling;
     filled.host_slab = slab.front();

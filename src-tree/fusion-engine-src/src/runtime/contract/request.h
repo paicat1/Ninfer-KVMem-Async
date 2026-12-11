@@ -70,6 +70,16 @@ struct RequestPlanSummary {
     PrefixReusePath prefix_reuse_path     = PrefixReusePath::Root;
     std::uint64_t service_work_quanta     = 0;
     bool publish_continuation             = true;
+    // Hybrid admission diagnostics carried with the summary: prefix-index match gate counts and
+    // the blocks restored from the Host tier by this admission.
+    std::uint32_t match_snapshot_beyond_prompt = 0;
+    std::uint32_t match_invalid_snapshot       = 0;
+    std::uint32_t match_tail_mismatch          = 0;
+    std::uint32_t host_reused_blocks           = 0;
+    // Prefix-index path walk diagnostics: how many full blocks matched before the walk stopped,
+    // and the block index it stopped at (== matched when the walk ran to the prompt frontier).
+    std::uint32_t path_matched_blocks          = 0;
+    std::uint32_t path_break_at_block          = 0;
 };
 
 } // namespace ninfer::runtime

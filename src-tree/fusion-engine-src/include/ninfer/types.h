@@ -1051,6 +1051,14 @@ struct GenerationEngineTiming {
     double device_wait_exposed_seconds          = 0.0;
     double decode_host_exposed_seconds          = 0.0;
     double decode_device_wait_exposed_seconds   = 0.0;
+    double decode_program_post_exposed_seconds  = 0.0;
+    // Round-step breakdown of decode rounds (diagnostic only). rows+pre+launch fall in submit,
+    // sync in device wait, harvest in post; they are not a split of program_submit.
+    double decode_step_rows_exposed_seconds     = 0.0;
+    double decode_step_pre_exposed_seconds      = 0.0;
+    double decode_step_launch_exposed_seconds   = 0.0;
+    double decode_step_sync_exposed_seconds     = 0.0;
+    double decode_step_harvest_exposed_seconds  = 0.0;
     std::uint64_t prefill_units                 = 0;
     std::uint64_t decode_rounds                 = 0;
     std::uint64_t control_units                 = 0;
@@ -1168,6 +1176,12 @@ struct MaterializationDiagnostics {
     MaterializationStopReason stop_reason    = MaterializationStopReason::NoPressure;
     bool budget_exhausted                    = false;
     std::uint32_t selected_degradation_units = 0;
+    // Diagnostic split of selected_degradation_units: counts of change records, never pages.
+    std::uint32_t deg_evict_continuation = 0;
+    std::uint32_t deg_state_changes      = 0;
+    std::uint32_t deg_main_kv_changes    = 0;
+    std::uint32_t deg_backend_kv_changes = 0;
+    std::uint32_t deg_checkpoint_drops   = 0;
     bool selected_maximal_fallback           = false;
 
     std::uint64_t initial_predicted_total_ns = 0;
@@ -1188,6 +1202,20 @@ struct MaterializationDiagnostics {
     // overlap the request's first prefill pass, so their time is part of its prefill.
     std::uint32_t cached_prefix_tokens = 0;
     std::uint64_t restored_host_bytes  = 0;
+
+    // Prefix-index match gates, counted per candidate snapshot examined by this admission.
+    std::uint32_t match_snapshot_beyond_prompt = 0;
+    std::uint32_t match_invalid_snapshot       = 0;
+    std::uint32_t match_tail_mismatch          = 0;
+    // Path walk outcome: a break before the prompt frontier is a content mismatch that the three
+    // candidate gates cannot see (snapshots below the break are never enumerated).
+    std::uint32_t path_matched_blocks = 0;
+    std::uint32_t path_break_at_block = 0;
+
+    // Host-backed accounting, in 64-token blocks (kBlockTokens). `host_reused_blocks` are the
+    // blocks this admission restored from the Host tier. Index-wide eviction and fill-refusal
+    // counts are cumulative and ride the hybrid runtime stats (throughput line).
+    std::uint32_t host_reused_blocks        = 0;
 
     [[nodiscard]] friend constexpr bool
     operator==(const MaterializationDiagnostics&,
@@ -1451,6 +1479,8 @@ struct RuntimeStats {
     std::uint64_t hybrid_host_used_bytes         = 0;
     std::uint64_t hybrid_snapshot_hits           = 0;
     std::uint64_t hybrid_reused_tokens           = 0;
+    std::uint64_t hybrid_device_evicted_blocks   = 0;
+    std::uint64_t hybrid_host_fill_refused_blocks = 0;
     std::uint64_t hybrid_blocks_inserted         = 0;
     std::uint64_t hybrid_blocks_reattached       = 0;
     std::uint64_t hybrid_blocks_duplicate        = 0;

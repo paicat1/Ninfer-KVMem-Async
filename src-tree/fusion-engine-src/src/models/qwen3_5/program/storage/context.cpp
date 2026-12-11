@@ -1967,14 +1967,21 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
     }
     if (query.empty()) { return selected; }
     const std::size_t page_size = static_cast<std::size_t>(kPagedKVPageSize);
-    std::vector<std::vector<TokenId>> page_tokens;
-    page_tokens.reserve(end - begin);
-    std::unordered_map<TokenId, std::uint32_t> document_frequency;
+    // Reused across calls: this fallback runs on the decode hot path, and per-call allocation of
+    // the outer vector plus one vector per page was a large constant factor.
+    static thread_local std::vector<std::vector<TokenId>> page_tokens;
+    static thread_local std::unordered_map<TokenId, std::uint32_t> document_frequency;
+    static thread_local std::unordered_map<TokenId, double> weight;
+    page_tokens.resize(static_cast<std::size_t>(end - begin));
+    for (auto& tokens_of_page : page_tokens) { tokens_of_page.clear(); }
+    document_frequency.clear();
+    weight.clear();
+    std::size_t used_pages = 0;
     for (std::uint32_t page = begin; page < end; ++page) {
         const std::size_t first = static_cast<std::size_t>(page) * page_size;
         if (first >= sequence.ledger.size()) { break; }
         const std::size_t last = std::min(first + page_size, sequence.ledger.size());
-        std::vector<TokenId> distinct;
+        std::vector<TokenId>& distinct = page_tokens[used_pages++];
         for (std::size_t index = first; index < last; ++index) {
             const TokenId token = sequence.ledger[index];
             if (query.count(token) == 0) { continue; }
@@ -1982,11 +1989,12 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
             distinct.push_back(token);
         }
         for (const TokenId token : distinct) { ++document_frequency[token]; }
-        page_tokens.push_back(std::move(distinct));
     }
+    page_tokens.resize(used_pages);
     const double documents = static_cast<double>(page_tokens.size());
-    std::unordered_map<TokenId, double> weight;
-    weight.reserve(document_frequency.size() * 2 + 1);
+    if (weight.bucket_count() < document_frequency.size() * 2 + 1) {
+        weight.reserve(document_frequency.size() * 2 + 1);
+    }
     for (const auto& entry : document_frequency) {
         weight.emplace(entry.first,
                        std::log((documents + 1.0) / (static_cast<double>(entry.second) + 1.0)) + 1.0);
@@ -3213,8 +3221,18 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
         }
         ring_profile_enter();
         const std::uint32_t mapped_now = text_kv_addresses->mapped_pages(sequence.kv->text);
+        // Recompute the retrieval set at most every kScoredPageStride pages of growth. The
+        // selection stays valid within one stride (the hysteresis this path already relies on),
+        // and the alternative -- exact equality against a frontier that advances every round --
+        // rescored the whole mapped range on every decode step. Cold start and a shrunken range
+        // still recompute immediately.
+        constexpr std::uint32_t kScoredPageStride = 64U;
+        const bool shrank = mapped_now < sequence.ring_scored_mapped;
+        const std::uint32_t scored_growth =
+            mapped_now > sequence.ring_scored_mapped ? mapped_now - sequence.ring_scored_mapped
+                                                     : 0U;
         if (budget != 0 && mapped_now > sink_pages &&
-            (mapped_now != sequence.ring_scored_mapped || sequence.ring_keep.empty())) {
+            (sequence.ring_keep.empty() || shrank || scored_growth >= kScoredPageStride)) {
             // 2026-11-27 诊断接线：SCORE_DUMP 的导出函数此前**没有调用点**（死代码），
         //   在选页前补一次调用，开关 NINFER_TERNARY_KVMEM_SCORE_DUMP 才真正生效。
         ops::detail::kvmem_score_dump_if_requested("text_prefill");
@@ -3230,7 +3248,9 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
         preferred = select_retrieval_pages(sequence, sink_pages, mapped_now, budget);
             sequence.ring_keep          = preferred;
             sequence.ring_scored_mapped = mapped_now;
-        } else if (mapped_now == sequence.ring_scored_mapped) {
+        } else if (!sequence.ring_keep.empty()) {
+            // Within one stride of growth (or a non-shrinking frontier): the previous selection
+            // is still the one to use.
             preferred = sequence.ring_keep;
         } else {
             // Fresh or shrunken range (e.g. a recycled lane): no hysteresis applies.

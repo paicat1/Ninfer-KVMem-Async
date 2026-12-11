@@ -39,6 +39,12 @@ struct RequestHostTiming {
     std::uint64_t device_wait_exposed_ns          = 0;
     std::uint64_t decode_host_exposed_ns          = 0;
     std::uint64_t decode_device_wait_exposed_ns   = 0;
+    std::uint64_t decode_program_post_exposed_ns  = 0;
+    std::uint64_t decode_step_rows_exposed_ns     = 0;
+    std::uint64_t decode_step_pre_exposed_ns      = 0;
+    std::uint64_t decode_step_launch_exposed_ns   = 0;
+    std::uint64_t decode_step_sync_exposed_ns     = 0;
+    std::uint64_t decode_step_harvest_exposed_ns  = 0;
     std::uint64_t prefill_units                   = 0;
     std::uint64_t decode_rounds                   = 0;
     std::uint64_t control_units                   = 0;
@@ -68,6 +74,12 @@ struct RequestHostTiming {
         if (decode_member) {
             decode_host_exposed_ns += timing.host_ns();
             decode_device_wait_exposed_ns += timing.device_wait_ns;
+            decode_program_post_exposed_ns += timing.post_host_ns;
+            decode_step_rows_exposed_ns += timing.step_rows_ns;
+            decode_step_pre_exposed_ns += timing.step_pre_ns;
+            decode_step_launch_exposed_ns += timing.step_launch_ns;
+            decode_step_sync_exposed_ns += timing.step_sync_ns;
+            decode_step_harvest_exposed_ns += timing.step_harvest_ns;
         }
     }
 
@@ -95,6 +107,18 @@ struct RequestHostTiming {
                 static_cast<double>(decode_host_exposed_ns) * kNanosecondsToSeconds,
             .decode_device_wait_exposed_seconds =
                 static_cast<double>(decode_device_wait_exposed_ns) * kNanosecondsToSeconds,
+            .decode_program_post_exposed_seconds =
+                static_cast<double>(decode_program_post_exposed_ns) * kNanosecondsToSeconds,
+            .decode_step_rows_exposed_seconds =
+                static_cast<double>(decode_step_rows_exposed_ns) * kNanosecondsToSeconds,
+            .decode_step_pre_exposed_seconds =
+                static_cast<double>(decode_step_pre_exposed_ns) * kNanosecondsToSeconds,
+            .decode_step_launch_exposed_seconds =
+                static_cast<double>(decode_step_launch_exposed_ns) * kNanosecondsToSeconds,
+            .decode_step_sync_exposed_seconds =
+                static_cast<double>(decode_step_sync_exposed_ns) * kNanosecondsToSeconds,
+            .decode_step_harvest_exposed_seconds =
+                static_cast<double>(decode_step_harvest_exposed_ns) * kNanosecondsToSeconds,
             .prefill_units = prefill_units,
             .decode_rounds = decode_rounds,
             .control_units = control_units,

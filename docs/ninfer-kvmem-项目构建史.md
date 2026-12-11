@@ -9197,3 +9197,53 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 - 引擎件：A03182D0（`Get-FileHash` sha16）；起服 CMD 见日志第 3 行；池 115,200 / 1,800 页见 `capacity |` 行。
 - 引擎树发布机械化 20261210_152959：line-coder390@6bf45c4 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261210_222233：line-coder390@d87a2b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §275 I3b P2 打点、rows 线性税定位与五臂召回验证（2026-12-11）
+
+**数字**
+
+- 打点件 `5C976DFB`（691,231,744 B，`BUILD-EXIT=0`、`ARCH-GATE OK`：ELF/sm_120a=384、sm_86=0、ptx=0；BUILD_LEDGER `2026-12-11 08:22:36`）。reqlog `schema_version=29`。
+- 台风港采集（`1CB7EE49`）：251 done；超池 34,108 轮 rows 62.67 ms vs 池内 0.17 ms（365×），差值的 93% 在 rows 段。
+- 线性税定位：`select_retrieval_pages` 的 lexical IDF 回退每轮重扫 `[sink, mapped)`；触发点是 `context.cpp:3217` 用 `mapped_now != ring_scored_mapped` 精确相等判定，frontier 每前进一页就失配。修复=步长 `kScoredPageStride=64` + 三个容器改 `thread_local` 复用。
+- 步长后（`5C976DFB`）：rows 76 超池页 5.06 ms/轮、873 页 21.3 ms/轮；旧件同段中位 36.1/84.9 ms。斜率 54→20 µs/页，截距 30→3.5 ms。
+- 零改码 rtest：`RETRIEVE=34560`（540 页）下 171,376 tok、878 超池页，rows **1.34 ms/轮**、host 27.39（对比 1,080 页：21.30/49.4）。ring profile `rs 272.95→34.31 ms/call`、`rr 22.91→3.21`。
+- 五臂召回（同 171,513 tok、四针 10/45/65/90%）：臂1（540 页）/臂2（1,920 页）/臂3（老件 1,920 页）均 4/4；臂4（`RETRIEVE=0`）0/4、content 空（thinking 512 烧尽）；臂4b 单针 N4 PASS（T5W7）、N1 FAIL（"未找到"）。
+- host 对照：老件 52.1 vs 新件 35.4 ms/轮（-32%，同 1,920 页、同 prompt）。
+- 起服转正改动已落树（未提交）：launcher 默认/预设/选项表、`start_contract.json`、`engine_ctl.ps1` 均改 34,560（窗口 122,880）。
+
+**阶段/原因**
+
+- I3b P2 打点 15 文件 +235/−25（用户批），新增轮内五段、degradation 五细分、match 三道门、host-backed 三键、cached/restored 接线；四处失败逐一修正（指针 `.`、指定初始化顺序、`GuidanceCost` 无字段、nvcc 抖动）。
+- rows 线性税不是"提交"而是"选页重算"：IDF 回退逐页扫 64 token + 每页 vector/哈希表分配；CONSUME 637 条只在 prefill，decode 无日志，故此前误判。
+- 残差由 restore/demote 主导（`rs=272.95 ms/call`）；`wanted_extra` 把非驻留 preferred 计入 `want_free`（`context.cpp:3009-3016`），形成"腾位—搬回"抖动；降 RETRIEVE 到 540 页即把 `rs` 压到 34.31。
+- 召回判据②原为 `[min,max]` 区间测试，无区分力（对照页也 2–3/5 命中），已撤回；`.rest` 含已驻留页（`:1703-1705`），不能证明真实拷贝。正确判据是 resident 覆盖，未接线。
+- 负对照：RETRIEVE=0 淘汰页 80–959（880 页≈32.8%），臂4 整体崩塌；臂4b 单针把 N1 的检索必要性隔离出来。
+
+**Δ 对基线**
+
+- rows：旧件 0–200 超池页中位 36.1 → 新件 5.06 ms/轮；800–1000 页 84.9 → 21.3。未达 <1 ms（残差=restore 集大小）。
+- host：同 1,920 页 52.1 → 35.4 ms/轮。
+- 召回：N1 在 0 页失败、540/1,920 页均答对；N4 resident 在 0 页仍答对（剂量-反应）。
+
+**解决了什么**
+
+- rows 的"每轮全扫"税被步长+scratch 削掉约 3/4；退出"超池每轮 60 ms 级"。
+- 建立可归因的召回负对照（N4 通过/N1 失败），把"检索关闭即不可答"从推测变成单针实测。
+
+**新发现**
+
+- `path_break` 两键与 `host_reused_blocks` 的非零路径尚未验证（三臂 reqlog 全 0：无共享前缀、无 host 恢复）；`degradation_split` 有非零实证（3=1+2）。
+- `ninfer_launcher.py:2780` 旧组合加载仍 `setdefault("retrieve","120k")`，与默认 34.5k 不一致（注释称保留旧行为，待裁决）。
+- C 盘仅剩 0.5–0.7 GB，nvcc `%TEMP%` 写满导致 code=1 无诊断；构建需把 TEMP 指到 J 盘。
+
+**新挂账**
+
+- 召回侧检索针仅 N1 一根可归因；要推广需增加 20–40% 带的多针。
+- `RETRIEVE=34,560` 转正的门禁：`start_contract.json` 属治理文件，`gov_baseline_revise.py` 的固定目标表不含它，需用户批准扩展或手工重建基线。
+
+**证据**
+
+- 件：`5C976DFBDB7E8E1`（`build-out\build-1208a\apps\ninfer-serve.exe`）；旧件 `A03182D04738CF44`。
+- reqlog：`work\data\reqlog_serve_8094_20261211_050755.jsonl`（台风港）、`..._102729/104513/105315/114532/115511.jsonl`（五臂）。
+- 判读：`work\data\CODE报告\20261211-I3bP2*.md`、`20261211-召回三臂*.md`、`20261211-臂4*.md`；TELE 底稿 `work\data\TELE报告\20261211-*.md`。
+- 代码：`context.cpp:3216-3248`（步长/选页）、`:1700-1706`（restore Pass A）、`:2663-2670`（负对照开关）；`prefix_index.cpp:159`（断链）。

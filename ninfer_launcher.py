@@ -2774,10 +2774,10 @@ class LauncherApp:
             return
         combo = self.profiles[name]
         combo = dict(combo)
-        # 旧组合（2026-11 之前保存）没有 kvwindow/retrieve 两个维度：按旧行为补 auto/120k，
-        # 否则会继承新默认 120k/122880，出现「80k 池 + 122,880 窗口」的未测组合。
+        # 旧组合（2026-11 之前保存）没有 kvwindow/retrieve 两个维度：按旧行为补 auto/34.5k，
+        # 否则会继承新默认，出现未测组合。2026-12-11 用户批：旧存档同享最佳档（retrieve 34.5k）。
         combo.setdefault("kvwindow", "auto")
-        combo.setdefault("retrieve", "120k")
+        combo.setdefault("retrieve", "34.5k")
         # 2026-11-14 修（与 _apply_preset 同构的第二个副本）：原实现用
         #   next(d[2] for d in DIMENSIONS if d[0] == key) 取表，而 async 不在 DIMENSIONS
         #   （它在顶部星窗单独一行，DIM_TABLE 才是运行时补位）⇒ 抛 StopIteration 中断循环，

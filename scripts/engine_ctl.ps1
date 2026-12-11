@@ -53,7 +53,7 @@ param(
 
     [int]$StepProfile = 0,
 
-    [int]$Pool = 65536,
+    [int]$Pool = 115200,
 
     [int]$Graph = 64,
 
@@ -72,7 +72,7 @@ param(
 
     [ValidateSet('Normal')][string]$WindowStyle = 'Normal',
 
-    [int]$Draft = 4,
+    [int]$Draft = 3,
 
     [ValidateSet('cpu','resident','overlay','off')][string]$Vision = 'overlay',
 
@@ -80,7 +80,8 @@ param(
     [switch]$ReqLog,             # 2026-12-10: Stage 0 request log, file name carries a timestamp
                                  #   (reqlog_serve_<port>_<yyyymmdd_HHmmss>.jsonl) so a restart never
                                  #   appends into the previous instance's file
-[int]$SharedPrefixes = -1,   # -1=不改（保持 :458 写死的 0）；>=0 追加到 argv 末尾覆盖（实验用）
+[int]$SharedPrefixes = 1,   # 2026-12-11 契约对齐：默认 1；始终在 argv 末尾追加一次（不再有硬编码副本）
+[int]$PrivateContinuations = 1,  # 2026-12-11 契约对齐：私有续接目录只留 1 条
 
     # 2026-11-29 用户令：起服门。与契约(evidence\starts\start_contract.json)不同必须写理由，
     #   否则 start_guard 拒绝起服；-GuardOnly 只对照不起服（自检用）。
@@ -392,6 +393,15 @@ $env:NINFER_HOST_PAGEABLE = '1'
 
 $env:NINFER_KV_REUSE_HOSTBACKED = '1'
 
+# 2026-12-11 契约对齐（用户批）：以下两项与 start_contract.json 逐字一致。
+#   TEE=slim 是默认分级采样（硬规则 §11）；full 仍可用 -Env SERVE_TEE_LOG_MODE=full
+#   或 --log-level debug 显式开启。
+#   注：CONSUME_OFF / SKIP_SYNC 契约里**没有**这两个键；引擎把"空串"与"未设"当同一状态
+#   （kvmem_score.h:289/293 只认首字符 '1'），因此这里不设才是零差异；置 '' 反而制造
+#   "<未定义> vs \"\"" 的假差异。
+$env:NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS = '230400'
+$env:SERVE_TEE_LOG_MODE = 'slim'
+
 # 2026-11-29 补（与启动器 KV_ENV 对齐）：懒打分三件套，缺一即退回旧版慢路径。
 #   启动器 KV_ENV 有 NINFER_TERNARY_KVMEM_SCORE_BUDGET / NINFER_C7_LAZY_SCORE，
 #   并按池动态下发 NINFER_C7_LAZY_POOL_BLOCKS（ninfer_launcher.py:1687）；本脚本此前一个都没设，
@@ -492,11 +502,13 @@ $cliArgs = @(
 
     '--default-max-tokens', '32768', '--default-reasoning-effort', 'high', '--default-thinking-budget', '16000',
 
-    '--max-concurrency', '1', '--max-shared-prefixes', '0',
+    '--max-concurrency', '1',
 
     '--presence-penalty', '0', '--temperature', '0.7', '--top-p', '0.9', '--top-k', '20',
 
-    '--recover-invariant-failures'
+    '--recover-invariant-failures', '--wddm-budget-arithmetic-only', '--auto-long-anchors',
+    '--long-anchor-spacing', '65536', '--max-long-anchors-per-continuation', '4',
+    '--max-private-continuations', [string]$PrivateContinuations
 
 )
 
@@ -511,12 +523,9 @@ if ($NoGraph) {
     Write-Output 'knob: graph OFF (--no-cuda-graph; allowance flag removed)'
 }
 
-# 2026-11-23：实验用覆盖——>=0 时把 max-shared-prefixes 追加到 argv **末尾**（后者胜，
-# 覆盖上面 :458 写死的 0；放在 NoGraph 之后以免被它的重建丢掉）。默认 -1 行为逐字不变。
-if ($SharedPrefixes -ge 0) {
-    $cliArgs += @('--max-shared-prefixes', [string]$SharedPrefixes)
-    Write-Output ('knob: shared prefixes = ' + $SharedPrefixes + ' (appended last; overrides hardcoded 0)')
-}
+# 2026-12-11 契约对齐：只在末尾追加一次（上面硬编码的副本已删）。默认 1 与契约一致。
+$cliArgs += @('--max-shared-prefixes', [string]$SharedPrefixes)
+Write-Output ('knob: shared prefixes = ' + $SharedPrefixes + ' (single occurrence, appended last)')
 
 if ($Spec -eq 'none') {
 
@@ -536,6 +545,19 @@ if ($Spec -eq 'none') {
 
 }
 
+# 2026-12-11：argv 重复旗标自检（fail-closed）。历史上有"硬编码 + 覆盖"两处拼接的隐患，
+#   重复参数靠"后者生效"碰巧正确；这里直接拒启并打印重复项，由调用方去掉。
+$flagSeen = @{}
+foreach ($a in $cliArgs) {
+    if ($a -is [string] -and $a.StartsWith('--')) {
+        $flagSeen[$a] = 1 + [int]($flagSeen[$a])
+    }
+}
+$dupFlags = @($flagSeen.Keys | Where-Object { $flagSeen[$_] -gt 1 } | Sort-Object)
+if ($dupFlags.Count -gt 0) {
+    throw ('engine_ctl: duplicate flags in argv -> ' + ($dupFlags -join ', '))
+}
+
 # ===== 起服门（2026-11-29 用户令）：任何起服必须与契约逐项对照，差异必须有理由 =====
 $envSnapshot = @{
     'NINFER_KV_WINDOW'                 = [string]$env:NINFER_KV_WINDOW
@@ -544,8 +566,7 @@ $envSnapshot = @{
     'NINFER_KV_RETRIEVE_SHARE'         = [string]$env:NINFER_KV_RETRIEVE_SHARE
     'NINFER_TERNARY_KVMEM_SCORE_BUDGET' = [string]$env:NINFER_TERNARY_KVMEM_SCORE_BUDGET
     'NINFER_TERNARY_KVMEM_SCORE'       = [string]$env:NINFER_TERNARY_KVMEM_SCORE
-    'NINFER_TERNARY_KVMEM_SKIP_SYNC'   = [string]$env:NINFER_TERNARY_KVMEM_SKIP_SYNC
-    'NINFER_TERNARY_KVMEM_CONSUME_OFF' = [string]$env:NINFER_TERNARY_KVMEM_CONSUME_OFF
+    'NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS' = [string]$env:NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS
     'NINFER_KV_RING'                   = [string]$env:NINFER_KV_RING
     'NINFER_HOST_PAGEABLE'             = [string]$env:NINFER_HOST_PAGEABLE
     'NINFER_KV_REUSE_HOSTBACKED'       = [string]$env:NINFER_KV_REUSE_HOSTBACKED

@@ -9248,3 +9248,52 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 - 判读：`work\data\CODE报告\20261211-I3bP2*.md`、`20261211-召回三臂*.md`、`20261211-臂4*.md`；TELE 底稿 `work\data\TELE报告\20261211-*.md`。
 - 代码：`context.cpp:3216-3248`（步长/选页）、`:1700-1706`（restore Pass A）、`:2663-2670`（负对照开关）；`prefix_index.cpp:159`（断链）。
 - 引擎树发布机械化 20261211_133755：line-coder390@d11d0fe 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §276 门禁挂账销账与加针召回验证（2026-12-11 下午）
+
+**数字**
+
+- 方案 A 落地：`gov_baseline_revise.py` 的 `UPDATE_TARGETS` 加入 `evidence\starts\start_contract.json`；`start_contract.json` 的 RETRIEVE 122,880→34,560 入基线；重建后锚 `A95B26F875D9DDA2`，`gates.ps1` 独立跑 **exit 0**，GATE_LOG 三次 `baseline-revise` 齐全。
+- 两处工具缺陷同批修好：
+  - `gov_baseline_revise.py`：未变条目跳过 + stamp 取被改文件最大 mtime（另留 `--stamp`）。验收四次"预测 vs 实际"全等：`28F46494`（无改动）、`64A3342C`、`2E5ECC3E`、`A95B26F8`。
+  - `gates.ps1:268`：`Remove-Item Env:NAME` 在本机被安全删除代理当文件路径解析而抛错；改普通 `$null` 又变空字符串（`GIT_DIR=''` ⇒ git 报 `not a git repository`）。最终 `[NullString]::Value` 真删除，Parser 0 错误，独立跑不再崩。
+- 加针（七针，`recall_probe_single.py` 扩展）：N5 `J8B5` 15% / N6 `F2Y9` 20% / N7 `H6N4` 30%，期望页 401/535/803，均在 `RETRIEVE=0` 的淘汰区 80–959；七码正文各出现 1 次。
+- 臂 5（`RETRIEVE=34,560`）：N5/N6/N7 三条 **全 PASS**（J8B5/F2Y9/H6N4，finish=stop，thinking 112/145/201，dt 112–115s），prompt 171,584。
+- 臂 5n（`RETRIEVE=0`）：N5/N6 **collapse FAIL**（content 空、thinking 512 烧尽、finish=length）；N7 **编造 FAIL**（`NEEDLE-07 D6F3`，finish=stop，thinking 496，`cached=171,579`）；`D6F3` 在正文出现 **0 次**。
+- 剂量-反应（全部检索针）：
+
+| RETRIEVE | N1(267) | N5(401) | N6(535) | N7(803) | N4(2411, resident 对照) |
+|---|---|---|---|---|---|
+| 0 页 | FAIL(未找到) | FAIL(空) | FAIL(空) | FAIL(编造 D6F3) | PASS(T5W7) |
+| 540 页 | **PASS** | **PASS** | **PASS** | **PASS** | PASS |
+| 1,920 页 | **PASS** | — | — | — | PASS |
+
+**阶段/原因**
+
+- 7 针全部落在"必须靠检索回来"的区段；540 页档全部答对，0 页档四条检索针全败、resident 对照仍对——判据①的灵敏度与归因同时成立。
+- N7 的 `cached=171,579` 是重发时命中共享前缀缓存；它仍失败说明 **前缀缓存命中不等于被淘汰页恢复**（RETRIEVE=0 挡住 host→device），且模型在缺页时给出一个正文不存在的码。
+
+**Δ 对基线**
+
+- 召回侧从"1 根可归因检索针"扩到"4 根"（N1/N5/N6/N7），0/540/1,920 三档剂量-反应成立。
+- 门禁侧：契约入基线，`gates.ps1` 独立跑不再依赖调用方预置 `GIT_*`。
+
+**解决了什么**
+
+- 挂账 1（加针推广）与挂账 2（门禁销账）同时关闭；`RETRIEVE=34,560` 的召回结论有了四针 + 负对照支撑。
+
+**新发现**
+
+- 0 页档存在两种失败形态：空输出（N5/N6）与编造（N7）；判读不能只看 finish_reason。
+- 前缀缓存命中（`cached>0`）不影响"淘汰页是否可见"，两者是不同层。
+
+**新挂账**
+
+- `path_break` / `host_reused_blocks` 的非零路径仍待共享前缀/真实 host 恢复流量。
+
+**证据**
+
+- 结果：`work\data\20261211\recall_arm5_n5/n6/n7.json`、`recall_arm5n_n5/n6/n7.json`。
+- reqlog：`work\data\reqlog_serve_8094_20261211_141814.jsonl`（臂 5，3 done）、`..._142755.jsonl`（臂 5n，4 done，含 N7 重发）。
+- 判读：`work\data\TELE报告\20261211-臂5加针验证判读底稿_TELE.md`；`work\data\CODE报告\20261211-推送与两修回执_CODE.md`。
+- 基线：`_safety_backups\governance_baseline_20261101_post\MANIFEST.json`（30,834 B，锚 `A95B26F875D9DDA2`）；`_safety_backups\GATE_LOG.txt`。

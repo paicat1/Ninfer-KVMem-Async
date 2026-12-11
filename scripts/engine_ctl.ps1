@@ -378,11 +378,11 @@ if (Test-Path $log) {  # 2026-10-14: 归档（不删）；**必须容错**——
 
 
 
-$env:NINFER_KV_WINDOW = '32768'
+$env:NINFER_KV_WINDOW = '122880'
 
 $env:NINFER_KV_SINK = '5120'
 
-$env:NINFER_KV_RETRIEVE = '8192'
+$env:NINFER_KV_RETRIEVE = '34560'
 
 $env:NINFER_KV_RETRIEVE_SHARE = '60'
 

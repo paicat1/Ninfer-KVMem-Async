@@ -421,7 +421,7 @@ KV_ENV = {
     #   默认档见 DEFAULTS["kvwindow"] / DEFAULTS["retrieve"]。
     #   池 1,800 页前提下：非压力份额 = 1,800×60% = 1,080 页；压力区 = 1,800−80 = 1,720 页；
     #   检索 122,880（1,920 块名义值）实际受这两道封顶。旧 1,920 页的 1,152/1,840 作废。
-    "NINFER_KV_RETRIEVE":        "122880",    # 路线2 生产；GUI 维度仍可覆盖
+    "NINFER_KV_RETRIEVE":        "34560",    # 2026-12-11 转正：540 页/轮（五臂召回+三点 rows 实测背书）；GUI 维度仍可覆盖
     # 刀5 懒打分的池页数（直载路径也要给对；GUI 路径由 env_for_launch 按当前池覆盖）。
     "NINFER_C7_LAZY_POOL_BLOCKS": "1800",
     # 生产档 ② 另显式写 OVERPOOL_TOKENS=230400；引擎默认即 230400（2026-12-09 L3/csd224
@@ -468,9 +468,10 @@ RETRIEVE_OPTIONS = {
     "auto": ("检索量：自动 = 跟随窗口（win/2，下限 8,192，上限 65,536）", []),
     "8k":   ("检索量：8,192（128 块/轮 · 保守）", []),
     "32k":  ("检索量：32,768（512 块/轮）", []),
+    "34.5k": ("检索量：34,560（540 块/轮 · ★2026-12-11 实测背书 · 默认生产）", []),
     "64k":  ("检索量：65,536（1,024 块/轮 · 超池增量 prefill 提速）", []),
     "120k": ("检索量：120,000（名义 1,875 块/轮 · 旧乙案档）", []),
-    "122880": ("检索量：122,880（1,920 块/轮 · ★默认生产 · 路线2 / S2 台账）", []),
+    "122880": ("检索量：122,880（1,920 块/轮 · 旧生产档/对照）", []),
 }
 
 
@@ -931,7 +932,7 @@ DEFAULTS = {
     "channel": "auto",   # 2026-11-07：默认自动检测显示通道（igpu/dgpu 手动声明）
     "spec": "k3", "kv": "rk8v4",    "ctx": "256k", "kvcap": "115.2k", "hostkv": "16384",
     "kvwindow": "120k",   # 2026-12-09：生产档窗口 122,880（允许 > 池；L3/csd224 已实测）
-    "retrieve": "122880", # 2026-12-09 路线2：名义 1,920 块/轮；池 1,800 页 ⇒ 非压力 1,080 / 压力 1,720 页封顶
+    "retrieve": "34.5k",  # 2026-12-11 转正：34,560 token = 540 页/轮；五臂召回 + rows 三点对照背书（旧 122880 保留为对照档）
     "privcont": "1",      # 2026-11-14：私有续接只留 1 条，旧会话废块立即让位（引擎默认 2）
     "prefill": "512", "think": "high", "tb": "16000", "maxout": "32768", "vision": "overlay",
     "sample": "shipped", "conc": "1", "preserve": "off", "hemostat": "on",
@@ -1113,7 +1114,7 @@ PRESET_ENV = {
         # 路线2 生产档：窗口/检索与 rescue_v2_s2 / d3d12_l3 台账一致；
         #   超池 230,400 与引擎默认/日志一致（L3 未显式设该 env，日志即 230400）。
         "NINFER_KV_WINDOW": "122880",
-        "NINFER_KV_RETRIEVE": "122880",
+        "NINFER_KV_RETRIEVE": "34560",
         "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",
         "NINFER_TERNARY_KVMEM_CONSUME_OFF": "",
         "NINFER_TERNARY_KVMEM_SKIP_SYNC": "",
@@ -1131,7 +1132,7 @@ PRESET_ENV = {
         "NINFER_KV_REUSE_HOSTBACKED": "0",
         # 与②保持“唯一差别=host-backed”不变式（2026-12-09 路线2参数同步）
         "NINFER_KV_WINDOW": "122880",
-        "NINFER_KV_RETRIEVE": "122880",
+        "NINFER_KV_RETRIEVE": "34560",
         "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",
         "NINFER_TERNARY_KVMEM_CONSUME_OFF": "",
         "NINFER_TERNARY_KVMEM_SKIP_SYNC": "",
@@ -1638,10 +1639,12 @@ def _kvwindow_env(combo):
     #   2026-11-27 补码落地：auto 真正跟随窗口 win//2，上限 65,536（1,024 块）、下限 8,192（128 块）。
     #     120k 池 → 61,440（960 块）  80k 池 → 40,960（640 块）  40k 池 → 20,480（320 块）
     #   依据：52,162 prompt 同条件对照 ret8k=141.1 vs ret32k=230.1（+63%），
-    #   说明「每轮多搬」在大 prompt 下占优；win//2 是把这条外推到各池档的推导值，
-    #   32k 仍是唯一有实测背书的档位，保留给对照。
+    #   说明「每轮多搬」在大 prompt 下占优；win//2 是把这条外推到各池档的推导值。
+    #   2026-12-11 五臂召回 + rows 三点对照后背书 34,560（540 页）：rows 0→0.104 /
+    #   540→2.127 / 1,920→8.479 ms/轮；召回 N1 在 540/1,920 两档均答对、0 档失败，
+    #   N4 resident 对照在 0 档仍答对。auto 的跨池外推逻辑不动，34.5k 作为默认实测档并存。
     _ret = str((combo or {}).get("retrieve", "auto"))
-    _ret_tokens = {"8k": 8192, "32k": 32768, "64k": 65536, "120k": 120000,
+    _ret_tokens = {"8k": 8192, "32k": 32768, "34.5k": 34560, "64k": 65536, "120k": 120000,
                    "122880": 122880}.get(_ret)
     if _ret == "auto":                           # 2026-11-27 补码落地：跟随 win/2
         _ret_tokens = min(65536, max(8192, win // 2))

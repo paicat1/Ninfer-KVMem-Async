@@ -194,3 +194,4 @@
 > 逐项证据：`_safety_backups\DELETE_LEDGER.jsonl` + `work\data\CODE报告\20261212-清理删除清单与sha快照.json`（删除前逐文件 sha 快照）。
 > 保留未动：本目录 12 个实体、现役位 9F21AE87、`exe_lineage_20261212`（现役灾备）、`exe_lineage_20261202\MANIFEST.txt`（1 件不在台账，防误伤保留）。
 > 本注记即「行留文件不在」惯例的台账落点：上述删除范围内 sha 的登记行（含 L84-89 等）全部保留作历史溯源，重建路径 = tag 内 git 短 hash 检出源码 + `build\s6_1208a.bat` 配方。
+- 引擎树发布机械化 20261212_124920：line-coder390@87b65b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

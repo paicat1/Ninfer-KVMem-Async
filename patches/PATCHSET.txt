@@ -145,3 +145,10 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-perf-context-cache-cut-per-round-retrieval-rescan-an.patch` sha256 `ed1d51cf44a4637f6c9d49c6e50c03a459387167987830b51737033c8256a4c8`
+
+## 追加（publish_engine 20261212_124920）
+
+- 本节起 patches/*.patch 计数 = 57，PATCHSET_FINGERPRINT = `0463DA9A11F88C89489C656897D4BD4010B305D4219546A16487DF604DDDE6F0`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-fix-execution-overlay-staging-MTP-chunk-scatter-500.patch` sha256 `16b91de955ef23913e51e5ea630eca5cc2a5c8f9e28c46031b9ba30557a18ee4`

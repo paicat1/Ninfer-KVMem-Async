@@ -9375,3 +9375,4 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 **教训（本轮实测，候选入技能）**：①同目录同题材两会话近名（"三维微缩"/"微缩三维"）致会话身份混淆、重放误发正常会话——会话身份判据必须用转录实质特征（误发文本/失败标记），面板统计与位置均不可靠（DSH 侧边栏按活跃动态排序）；②multiedit 声称原子性实测部分应用（首条生效即中断）；③SKILL.md 写回 utf-8-sig 引入 BOM 破坏验证器（SKILL.md 须无 BOM）；④backup_file.py 备份落位 `safety_backups\`（无下划线）以实测为准；⑤DSH 端压缩丢媒体（req#16→17：23→11 图，320→112 messages）——压缩丢图现象入观察账；⑥req#12 done 即宣布 PASS 过早——工具循环+界面全貌核完才可下结论。
 
 **待续**：commit/push 等桌面 BAT 令牌（主仓 11 M 文件+engine-src 9 文件本地 commit，upstream push 已禁用）；staging-hit 计数打印（盲区补证）是否做待裁；CODE 越权实施定性处置待用户令。
+- 引擎树发布机械化 20261212_124920：line-coder390@87b65b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

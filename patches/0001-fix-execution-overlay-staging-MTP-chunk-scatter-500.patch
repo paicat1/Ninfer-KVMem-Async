@@ -1,0 +1,331 @@
+From 87b65b3bb917bbb208b3689fd565fafe9ec057d7 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Sat, 12 Dec 2026 11:53:58 +0800
+Subject: [PATCH] =?UTF-8?q?fix(execution):=20=E5=A4=96=E6=8F=90=20overlay?=
+ =?UTF-8?q?=20staging=20=E5=88=86=E9=85=8D=E9=97=A8=EF=BC=8C=E4=BF=AE?=
+ =?UTF-8?q?=E5=A4=8D=20MTP=20=E8=A7=86=E8=A7=89=E9=A2=84=E5=A1=AB=20chunk?=
+ =?UTF-8?q?=20=E8=BE=B9=E7=95=8C=20scatter=20500?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- workspace.h：visual_embeddings 分配门提出 scatter_tokens!=0（count==0 也分配）
+- text.cpp：overlay staging 外提 local_scatter_indices 门（count==0 也搬 following column）
+- 附 scatter-shape 诊断打印 7 文件（临时，2026-12-11 归因用）
+---
+ .../src/models/qwen3_5/execution/text.cpp     | 53 +++++++++++--------
+ .../qwen3_5/execution/visual_scatter.cpp      |  4 ++
+ .../src/models/qwen3_5/execution/workspace.h  | 11 ++--
+ .../src/models/qwen3_5/program/decode.cpp     |  4 ++
+ .../src/models/qwen3_5/program/prefill.cpp    |  4 ++
+ .../qwen3_5/program/prefix/hybrid_program.cpp | 25 +++++++++
+ .../speculative/target_verification.cpp       |  4 ++
+ .../qwen3_5/program/storage/context.cpp       | 10 +++-
+ .../src/ops/wrapper/scatter.cpp               | 18 +++++++
+ 9 files changed, 104 insertions(+), 29 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/execution/text.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/execution/text.cpp
+index 148df68..89cbecd 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/execution/text.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/execution/text.cpp
+@@ -59,6 +59,9 @@
+ #include <utility>
+ #include <vector>
+ 
++// 2026-12-11 scatter-shape 诊断（临时，不转正）：设置调用点标签，供 scatter.cpp 抛错时打印。
++extern "C" void ninfer_scatter_site(const char*) noexcept;
++
+ namespace ninfer::models::qwen3_5::execution {
+ namespace {
+ 
+@@ -1566,33 +1569,37 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
+ 
+             Tensor x = roots.residual;
+             embed_tokens(ids_device, *embed_, parameters_.text.token_embedding_signs, x, s);
++            if (overlay_staging) {
++                // Overlay residency keeps the item embeddings pinned; only this chunk's
++                // columns travel, plus the next one, which the shifted MTP input of the
++                // chunk's last position names. The staging must also run for chunks holding
++                // no visual tokens: the MTP consumer span starts one position before the
++                // item, so a chunk ending at the first patch position still names that
++                // column through its shifted MTP input.
++                const auto visual_count = static_cast<std::int32_t>(local_scatter_indices.size());
++                const std::size_t column_bytes = static_cast<std::size_t>(
++                    roots.visual_embeddings.ne[0]) * sizeof(std::uint16_t);
++                const auto merged = static_cast<std::int32_t>(vision_chunk.control->merged_count);
++                const std::int32_t staged_columns =
++                    std::min<std::int32_t>(visual_count + 1, merged - visual_begin);
++                const std::size_t offset = static_cast<std::size_t>(visual_begin) * column_bytes;
++                const std::size_t bytes = static_cast<std::size_t>(staged_columns) * column_bytes;
++                if (staged_columns < visual_count ||
++                    offset + bytes > vision_chunk.host_embeddings.size()) {
++                    throw std::logic_error("Vision chunk columns exceed the item embeddings");
++                }
++                CUDA_CHECK(cudaMemcpyAsync(roots.visual_embeddings.data,
++                                           vision_chunk.host_embeddings.data() + offset, bytes,
++                                           cudaMemcpyHostToDevice, s));
++            }
+             if (!local_scatter_indices.empty()) {
+                 Tensor indices_device = roots.scatter_indices;
+                 copy_i32(local_scatter_indices.data(), indices_device, s);
+                 const auto count = static_cast<std::int32_t>(local_scatter_indices.size());
+-                Tensor embeddings;
+-                if (overlay_staging) {
+-                    // Overlay residency keeps the item embeddings pinned; only this chunk's
+-                    // columns travel, plus the next one, which the shifted MTP input of the
+-                    // chunk's last visual token names.
+-                    const std::size_t column_bytes = static_cast<std::size_t>(
+-                        roots.visual_embeddings.ne[0]) * sizeof(std::uint16_t);
+-                    const auto merged = static_cast<std::int32_t>(vision_chunk.control->merged_count);
+-                    const std::int32_t staged_columns =
+-                        std::min<std::int32_t>(count + 1, merged - visual_begin);
+-                    const std::size_t offset = static_cast<std::size_t>(visual_begin) * column_bytes;
+-                    const std::size_t bytes = static_cast<std::size_t>(staged_columns) * column_bytes;
+-                    if (staged_columns < count ||
+-                        offset + bytes > vision_chunk.host_embeddings.size()) {
+-                        throw std::logic_error("Vision chunk columns exceed the item embeddings");
+-                    }
+-                    CUDA_CHECK(cudaMemcpyAsync(roots.visual_embeddings.data,
+-                                               vision_chunk.host_embeddings.data() + offset, bytes,
+-                                               cudaMemcpyHostToDevice, s));
+-                    embeddings = roots.visual_embeddings.slice(1, 0, count);
+-                } else {
+-                    embeddings = vision_chunk.embeddings.slice(1, visual_begin, count);
+-                }
++                Tensor embeddings = overlay_staging
++                    ? roots.visual_embeddings.slice(1, 0, count)
++                    : vision_chunk.embeddings.slice(1, visual_begin, count);
++                ninfer_scatter_site("text.cpp:1596 visual-prefill");
+                 ops::scatter(embeddings, indices_device, x, s);
+             }
+             if constexpr (Tap::enabled) { tap.begin(x); }
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/execution/visual_scatter.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/execution/visual_scatter.cpp
+index e81d1db..6c9d65b 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/execution/visual_scatter.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/execution/visual_scatter.cpp
+@@ -5,6 +5,9 @@
+ 
+ #include <stdexcept>
+ 
++// 2026-12-11 scatter-shape 诊断（临时，不转正）。
++extern "C" void ninfer_scatter_site(const char*) noexcept;
++
+ namespace ninfer::models::qwen3_5::detail {
+ namespace {
+ 
+@@ -34,6 +37,7 @@ void scatter_shifted_visual_embeddings(Tensor& input_embeddings, const Tensor& v
+     }
+     Tensor embeddings = visual_embeddings.slice(
+         1, static_cast<std::int32_t>(overlap.source_begin - source_column_base), count);
++    ninfer_scatter_site("visual_scatter.cpp:37 shifted-visual");
+     ops::scatter(embeddings, destination_indices, input_embeddings, stream);
+ }
+ 
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/execution/workspace.h b/src-tree/fusion-engine-src/src/models/qwen3_5/execution/workspace.h
+index dbc8d09..b3de35c 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/execution/workspace.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/execution/workspace.h
+@@ -42,10 +42,13 @@ TextPrefillRoots text_prefill_roots(Allocator& allocator, const TextConfig& conf
+     out.residual = matrix(allocator, DType::BF16, dimension(config.hidden_size), tokens);
+     if (scatter_tokens != 0) {
+         out.scatter_indices = vector(allocator, DType::I32, scatter_tokens);
+-        if (overlay_staging) {
+-            out.visual_embeddings =
+-                matrix(allocator, DType::BF16, dimension(config.hidden_size), scatter_tokens + 1);
+-        }
++    }
++    // Overlay residency must hold staging columns even when this chunk contains no visual
++    // tokens of its own: the MTP consumer span starts one position before the item, so the
++    // shifted MTP input can name the item's first column from a purely textual chunk.
++    if (overlay_staging) {
++        out.visual_embeddings =
++            matrix(allocator, DType::BF16, dimension(config.hidden_size), scatter_tokens + 1);
+     }
+     return out;
+ }
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
+index e4b0bb2..5835bdb 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/decode.cpp
+@@ -25,6 +25,9 @@
+ #include <string>
+ #include <vector>
+ 
++// 2026-12-11 scatter-shape 诊断（临时，不转正）。
++extern "C" void ninfer_scatter_site(const char*) noexcept;
++
+ namespace ninfer::models::qwen3_5::execution {
+ namespace {
+ 
+@@ -59,6 +62,7 @@ auto ordinary_batch_body(OrdinaryBatchContext& state, std::int32_t batch_size,
+ 
+         card.ordinary_decode_batch(tokens, cache_positions, rope_positions, kv_rows, state_sources,
+                                    state_destinations, envelope, hidden, logits);
++        ninfer_scatter_site("decode.cpp:62 ordinary-decode");
+         ops::scatter(hidden, state_destinations, state.continuation_hidden_store,
+                      state.execution.device.stream);
+         ops::sample(logits, sampled,
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefill.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefill.cpp
+index 323bf13..6f24e17 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefill.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefill.cpp
+@@ -24,6 +24,9 @@
+ #include <utility>
+ #include <cstdio>
+ 
++// 2026-12-11 scatter-shape 诊断（临时，不转正）。
++extern "C" void ninfer_scatter_site(const char*) noexcept;
++
+ namespace ninfer::models::qwen3_5::execution {
+ namespace {
+ 
+@@ -928,6 +931,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_pending_raw(
+                                        device.stream));
+             ops::speculative_select_accepted_hidden(hidden, selector_tensor, selected,
+                                                     device.stream);
++            ninfer_scatter_site("prefill.cpp:931 speculative-partial-commit");
+             ops::scatter(selected, destinations, state_images->continuation_hidden_store(),
+                          device.stream);
+         }
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefix/hybrid_program.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefix/hybrid_program.cpp
+index d770406..1ba6765 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefix/hybrid_program.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefix/hybrid_program.cpp
+@@ -20,6 +20,7 @@
+ #include <bit>
+ #include <chrono>
+ #include <cstdint>
++#include <cstdio>
+ #include <functional>
+ #include <cstring>
+ #include <limits>
+@@ -355,6 +356,21 @@ HybridAdmissionQuote ProgramImpl::hybrid_quote(const PreparedPromptData& prompt,
+                 break;
+             }
+         }
++        // 2026-12-11 admission 诊断（临时，不转正）：matched_prefix_tokens / first_mismatch。
++        // 用 d11d0fe 已记录的 path_matched_blocks / path_break_at_block（块=64 token），不动头文件。
++        std::fprintf(stderr,
++                     "[diag] admission: prompt_tokens=%zu matched_tokens=%u first_mismatch=%u "
++                     "matched_blocks=%u break_block=%u candidates=%zu beyond=%u invalid=%u "
++                     "tail_mismatch=%u selected=%d selected_frontier=%u\n",
++                     prompt.token_ids.size(),
++                     static_cast<unsigned>(match.path_matched_blocks * kBlock),
++                     static_cast<unsigned>(match.path_break_at_block * kBlock),
++                     static_cast<unsigned>(match.path_matched_blocks),
++                     static_cast<unsigned>(match.path_break_at_block), match.candidates.size(),
++                     static_cast<unsigned>(match.snapshot_beyond_prompt),
++                     static_cast<unsigned>(match.invalid_snapshot),
++                     static_cast<unsigned>(match.tail_mismatch), selected ? 1 : 0,
++                     selected ? static_cast<unsigned>(selected->frontier) : 0U);
+     }
+ 
+     HybridAdmissionQuote out;
+@@ -615,6 +631,15 @@ bool ProgramImpl::hybrid_stage(HybridMaterializationTransaction& transaction,
+     if (n != quote.summary.prompt_tokens) {
+         throw std::logic_error("hybrid admission prompt changed after its quote");
+     }
++    // 2026-12-11 超池重建诊断（临时，不转正）：reuse==0 时不走下方 match，故在此用 quote 摘要打印。
++    std::fprintf(stderr,
++                 "[diag] hybrid-stage: prompt_tokens=%u reuse_frontier=%u quote_matched_tokens=%u "
++                 "quote_first_mismatch=%u quote_matched_blocks=%u quote_break_block=%u\n",
++                 n, quote.reuse_frontier,
++                 static_cast<unsigned>(quote.summary.path_matched_blocks * kBlock),
++                 static_cast<unsigned>(quote.summary.path_break_at_block * kBlock),
++                 static_cast<unsigned>(quote.summary.path_matched_blocks),
++                 static_cast<unsigned>(quote.summary.path_break_at_block));
+     hybrid_->poll();
+     pc::PrefixCacheIndex& index = hybrid_->index();
+     const std::uint32_t reuse   = quote.reuse_frontier;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/speculative/target_verification.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/speculative/target_verification.cpp
+index 089e182..08afa0c 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/speculative/target_verification.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/speculative/target_verification.cpp
+@@ -4,6 +4,9 @@
+ #include "ninfer/ops/speculative_round.h"
+ #include "models/qwen3_5/program/speculative/step_graph_profile.h"  // S9
+ 
++// 2026-12-11 scatter-shape 诊断（临时，不转正）。
++extern "C" void ninfer_scatter_site(const char*) noexcept;
++
+ namespace ninfer::models::qwen3_5::execution {
+ 
+ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_store,
+@@ -44,6 +47,7 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
+     ops::speculative_select_accepted_hidden(frame.target_hidden, frame.accepted_drafts,
+                                             frame.selected_hidden, execution.device.stream);
+     step_graph_record(9, execution.device.stream);  // S9：选择 hidden 完成（切点 3）
++    ninfer_scatter_site("target_verification.cpp:47 verify-accept");
+     ops::scatter(frame.selected_hidden, frame.state_destination_slots, continuation_hidden_store,
+                  execution.device.stream);
+ }
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index adebfa6..e072f38 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -2355,6 +2355,8 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+     if (host_kv_extents == nullptr || !addresses.valid(address) || target_free == 0) { return 0; }
+     // 2026-12-04 slot-leak probe: released pages vs pool availability delta (observation only).
+     const std::uint32_t leak_avail_before = pages.physical_pool().available_pages();
++    const std::uint32_t leak_alloc_before = pages.physical_pool().allocated_pages();
++    const std::uint32_t leak_usable_before = pages.physical_pool().usable_pages();
+     // LOCAL (挂账44): profile helpers are file-level (shared with retire_pending_demote).
+     const bool kDemoteProfile = demote_profile_enabled();
+     const auto now_ms = [] { return demote_profile_now_ms(); };
+@@ -2607,9 +2609,13 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+     }
+     if (demoted != 0) {
+         const std::uint32_t leak_avail_after = pages.physical_pool().available_pages();
+-        std::fprintf(stderr, "[diag] slot-leak: released=%u avail_delta=%d target_free=%u\n",
++        std::fprintf(stderr,
++                     "[diag] slot-leak: released=%u avail_delta=%d target_free=%u "
++                     "avail=%u->%u alloc=%u->%u usable=%u->%u\n",
+                      demoted, static_cast<int>(leak_avail_after) - static_cast<int>(leak_avail_before),
+-                     target_free);
++                     target_free, leak_avail_before, leak_avail_after, leak_alloc_before,
++                     pages.physical_pool().allocated_pages(), leak_usable_before,
++                     pages.physical_pool().usable_pages());
+     }
+     return demoted;
+ }
+diff --git a/src-tree/fusion-engine-src/src/ops/wrapper/scatter.cpp b/src-tree/fusion-engine-src/src/ops/wrapper/scatter.cpp
+index 9e5b58b..b8e0563 100644
+--- a/src-tree/fusion-engine-src/src/ops/wrapper/scatter.cpp
++++ b/src-tree/fusion-engine-src/src/ops/wrapper/scatter.cpp
+@@ -4,8 +4,17 @@
+ #include "ops/launcher/scatter.h"
+ 
+ #include <cstddef>
++#include <cstdio>
+ #include <stdexcept>
+ 
++// 2026-12-11 scatter-shape 诊断（临时，不转正）：调用点由各 .cpp 在调用前设置，
++// 抛形状错时把三张量的 ne 一起打印，供归因到具体调用点。线程局部＝同线程调用栈有效。
++namespace {
++thread_local const char* g_scatter_site = "<unset>";
++}
++
++extern "C" void ninfer_scatter_site(const char* site) noexcept { g_scatter_site = site; }
++
+ namespace ninfer::ops {
+ 
+ void scatter(const Tensor& src, const Tensor& indices, Tensor& dst, cudaStream_t stream) {
+@@ -15,6 +24,15 @@ void scatter(const Tensor& src, const Tensor& indices, Tensor& dst, cudaStream_t
+     if (src.ne[2] != 1 || src.ne[3] != 1 || dst.ne[2] != 1 || dst.ne[3] != 1 ||
+         indices.ne[1] != 1 || indices.ne[2] != 1 || indices.ne[3] != 1 || src.ne[0] != dst.ne[0] ||
+         indices.ne[0] != src.ne[1]) {
++        std::fprintf(stderr,
++                     "[diag] scatter-shape: site=%s src=[%d,%d,%d,%d] idx=[%d,%d,%d,%d] "
++                     "dst=[%d,%d,%d,%d]\n",
++                     g_scatter_site, static_cast<int>(src.ne[0]), static_cast<int>(src.ne[1]),
++                     static_cast<int>(src.ne[2]), static_cast<int>(src.ne[3]),
++                     static_cast<int>(indices.ne[0]), static_cast<int>(indices.ne[1]),
++                     static_cast<int>(indices.ne[2]), static_cast<int>(indices.ne[3]),
++                     static_cast<int>(dst.ne[0]), static_cast<int>(dst.ne[1]),
++                     static_cast<int>(dst.ne[2]), static_cast<int>(dst.ne[3]));
+         throw std::invalid_argument("scatter: expected src [D,V], indices [V], dst [D,T]");
+     }
+     if (src.ne[0] < 0 || src.ne[1] < 0 || dst.ne[1] < 0) {
+-- 
+2.55.0.windows.4
+

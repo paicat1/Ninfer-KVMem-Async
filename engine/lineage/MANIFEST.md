@@ -186,3 +186,11 @@
 | legacy-20261015_191745 | `ninfer-serve-legacy-20261015_191745.exe` | 1272 | `CA364B1B1566AB7288080FA33F8A598306A5A6EEDE98F0CC79C950BC12A0BAE3` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
 | legacy-20261015_234626 | `ninfer-serve-legacy-20261015_234626.exe` | 1272 | `7D7B9489124CE5F2FE6278B708389DF400042C95292EBA517EE3BFAD5FB0772F` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
 | B2-20261027 | `ninfer-serve-B2-20261027.exe` | 1272.2 | `A81C843F5256E669C8FE9E0DAA3786C26A19805966CCE3A5E2EB3238587645C4` | 唯一副本，已从 .temp 树提取 |
+
+## 清理记录（2026-12-12）
+
+> 2026-12-12 经用户批准 + TELE 前置审核，清理 `_safety_backups\exe_lineage_20261202..20261211`（10 目录 / 35 文件 / 15.04 GiB）：
+> 全部为缺陷件（9F21AE87 前均含 req#160 scatter 500 缺陷）/ 过程件 / 重复件；逐文件 sha 已核对本台账登记行（含 6 个 .7z 解压验 sha，行 117/118/121/122/123/127）。
+> 逐项证据：`_safety_backups\DELETE_LEDGER.jsonl` + `work\data\CODE报告\20261212-清理删除清单与sha快照.json`（删除前逐文件 sha 快照）。
+> 保留未动：本目录 12 个实体、现役位 9F21AE87、`exe_lineage_20261212`（现役灾备）、`exe_lineage_20261202\MANIFEST.txt`（1 件不在台账，防误伤保留）。
+> 本注记即「行留文件不在」惯例的台账落点：上述删除范围内 sha 的登记行（含 L84-89 等）全部保留作历史溯源，重建路径 = tag 内 git 短 hash 检出源码 + `build\s6_1208a.bat` 配方。

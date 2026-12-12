@@ -1119,8 +1119,9 @@ PRESET_ENV = {
         "NINFER_KV_WINDOW": "122880",
         "NINFER_KV_RETRIEVE": "34560",
         "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",
-        "NINFER_TERNARY_KVMEM_CONSUME_OFF": "",
-        "NINFER_TERNARY_KVMEM_SKIP_SYNC": "",
+        # 2026-12-12 对齐契约门：CONSUME_OFF/SKIP_SYNC 曾设空串（注释"空=不设"），
+        #   但空串键会被 start_guard 判为与契约(<未定义>)不同 → 每次起服都弹差异。
+        #   engine_ctl 从不设这两个键（引擎已验证配置），故此处彻底不设=语义相同且过门。
         "NINFER_DEMOTE_PROFILE": "",
     },
     "③ GSQ · DFlash2 d5（80k · struct 183.7）":              {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
@@ -1137,8 +1138,8 @@ PRESET_ENV = {
         "NINFER_KV_WINDOW": "122880",
         "NINFER_KV_RETRIEVE": "34560",
         "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",
-        "NINFER_TERNARY_KVMEM_CONSUME_OFF": "",
-        "NINFER_TERNARY_KVMEM_SKIP_SYNC": "",
+        # 2026-12-12 与②保持"唯一差别=host-backed"不变式：CONSUME_OFF/SKIP_SYNC 同步删除
+        #   （见②注释——空串键会被契约门判差异，engine_ctl 不设这两键）。
         "NINFER_DEMOTE_PROFILE": "",
     },
 }
@@ -2328,6 +2329,14 @@ class LauncherApp:
         _cap_spec_now = str(self.selection.get("spec", DEFAULTS["spec"]))
         _cap_key = _cap_model_now + "_dflash2" if _cap_spec_now.startswith("d") else _cap_model_now
         _cap_chan = resolve_channel(self.selection)
+        # 2026-12-12 修（用户令『精校复核』·起服起错根因）：引擎在跑时 detect_display_channel()
+        #   按设计返回 unknown（有引擎占 15GiB 读不出干净基线），旧逻辑把一切非 igpu 都当
+        #   DGPU 保守表 => 预设②生产档 115.2k 被静默钳到 96k（--kv-capacity 98304 /
+        #   POOL_BLOCKS 1536），预设标签仍显示② —— 双状态漂移（§12.8 同族，无可见断言）。
+        #   现政策：通道未知时【不钳制】，保持用户所选档；超限风险交给 validate() 的
+        #   通道护栏可见告警（"无法判断当前显示通道…请显式声明"）。
+        if _cap_chan not in ("igpu", "dgpu"):
+            return
         _cap_tbl = MODEL_KVCAP_MAX_IGPU if _cap_chan == "igpu" else MODEL_KVCAP_MAX_DGPU
         cap = _cap_tbl.get(_cap_key) or _cap_tbl.get(_cap_model_now) or MODEL_KVCAP_MAX.get(_cap_model_now)
         # 2026-11-18 增补（用户批准 方案A · 条件化放宽）：cstep3 臂实测 swift_dflash2 + arith=on
@@ -2358,6 +2367,15 @@ class LauncherApp:
             self.selection["kvcap"] = _fit_key or str(cap)
             if "kvcap" in self.var and _fit_key:
                 self.var["kvcap"].set(KVCAP_OPTIONS[_fit_key][0])      # 同步下拉显示
+            # 2026-12-12（§12.8 可见断言令）：钳制必须让用户看得见，不许只改内部状态
+            _clamp_msg = ("⚠ 显示通道=%s：池 %s 超该通道实测上限 %s，已强制降为 %s（%s）"
+                          % (_cap_chan, "{:,}".format(_cur_tok), "{:,}".format(int(cap)),
+                             _fit_key, KVCAP_OPTIONS[_fit_key][0] if _fit_key else "自定义值"))
+            try:
+                self.status.config(text=_clamp_msg, fg="#8a5a2a")
+            except Exception:
+                pass
+            print("[coupling] " + _clamp_msg)
 
     # ---- 投机档两级联动（照老项目）----
     def _update_spec_k_range(self):
@@ -2683,6 +2701,28 @@ class LauncherApp:
         self._run_async(lambda: readiness_test(self._port(), _mid), done)
 
     # ---- 启动 ----
+    def _run_start_guard(self, exe, argv, env_map, reason):
+        """2026-12-12 接门助手：调 scripts\\start_guard.ps1 对照起服契约。
+        返回 (exit_code, 输出原文)。exit 0=通过（写台账）；2=与契约不同且无理由（未写台账）；
+        其他=门异常。fail-closed：调用异常一律按门异常处理（返回 1）。"""
+        import json as _json
+        _ps1 = os.path.join(ROOT, "scripts", "start_guard.ps1")
+        _arr = "@('" + "','".join(str(a).replace("'", "''") for a in argv) + "')"
+        _cmd = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "& '%s' -Tag 'launcher' -Exe '%s' -CliArgs %s -EnvJson '%s' %s"
+                % (_ps1, str(exe).replace("'", "''"), _arr,
+                   _json.dumps(env_map, ensure_ascii=False).replace("'", "''"),
+                   ("-DiffReason '" + reason.replace("'", "''") + "'") if reason else ""))
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                "-Command", _cmd],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=120, cwd=ROOT,
+                               creationflags=_CREATE_NO_WINDOW)
+            return r.returncode, (r.stdout or "") + (r.stderr or "")
+        except Exception as e:
+            return 1, ("start_guard 调用失败（fail-closed，不起服）：%r" % (e,))
+
     def _launch(self):
         warns = validate(self.selection, self._engine_path())
         hard = [w for w in warns if "未找到" in w or "非 ASCII" in w]
@@ -2705,6 +2745,37 @@ class LauncherApp:
             #   SERVE_TEE_LOG_MODE=文件（serve_tee.py:260，缺省 slim）。
             env["SERVE_TEE_MODE"] = "slim"
             env["SERVE_TEE_LOG_MODE"] = "full" if self.logmode_var.get() == "全部" else "slim"
+            # 2026-12-12（用户令『接门』）：launcher 起服与 engine_ctl 同过 scripts\start_guard.ps1
+            #   一道契约门（§13 起服契约，此前 launcher 路径未覆盖）。exit 2 = 与契约不同且无理由
+            #   -> 弹差异表，取消即不起服；继续则必须填差异原因（写台账）。其他非零 = 门异常，不起服。
+            _guard_env = {k: v for k, v in env.items()
+                          if k.startswith("NINFER_") or k == "SERVE_TEE_LOG_MODE"}
+            _g_rc, _g_out = self._run_start_guard(exe, argv, _guard_env, "")
+            if _g_rc == 2:
+                from tkinter import simpledialog
+                _pick = messagebox.askyesno(
+                    "契约门：与契约不同（%s）" % "差异见下",
+                    _g_out + "\n\n—— 继续起服 = 是（下一步必填差异原因，写入起服台账）\n"
+                             "—— 取消 = 否（不起服，建议核对场景预设/维度后重试）")
+                if not _pick:
+                    self.status.config(text="契约门拦截：未起服（与契约不同，请核对②生产档/维度选择）",
+                                       fg="#a33a3a")
+                    return
+                _reason = simpledialog.askstring(
+                    "差异原因（必填，写入起服台账）",
+                    "本次起服与契约不同的原因（例如：刻意选 98.3k 档做对照）：",
+                    parent=self.root)
+                if not _reason or not _reason.strip():
+                    self.status.config(text="契约门拦截：未起服（差异原因为空）", fg="#a33a3a")
+                    return
+                _g_rc, _g_out = self._run_start_guard(exe, argv, _guard_env, _reason.strip())
+                if _g_rc != 0:
+                    messagebox.showerror("契约门（填写理由后仍未通过）", _g_out)
+                    return
+                self.status.config(text="契约门：带差异理由放行（理由已入起服台账）", fg="#8a5a2a")
+            elif _g_rc != 0:
+                messagebox.showerror("契约门异常（exit=%d）——未起服" % _g_rc, _g_out)
+                return
             proc = subprocess.Popen([PYTHON_EXE, TEE_SCRIPT, logfile, exe] + argv,
                                     env=env, cwd=ROOT,
                                     creationflags=CREATE_NEW_CONSOLE)

@@ -6,8 +6,11 @@
 #   - 绝对严禁随意起服造成实验环境错误
 #   - 每次起服与上次起服的差异、为什么不同，必须报告
 #
-# 行为：
-#   1. 与契约逐项比对（env + cli + flags）；有任何不同且未给 -DiffReason -> exit 2（拒绝起服）
+# 行为（2026-12-12 用户令修订：两级处置）：
+#   1. 与契约逐项比对（env + cli + flags），按两级处置：
+#      - 安全关键项（$safetyEnv，源自 2026-11-29 C7_LAZY 静默回退事故）不同 -> exit 2 拒绝起服
+#      - 其余任何差异（参数/硬件/环境）-> 打印提醒 + 台账留痕，不拦截
+#        （不同机器硬件配置不同，契约不得锁死参数自由）
 #   2. 与上一次起服（台账最后一行）比对，打印差异
 #   3. 打印一张对照表（契约 / 上次 / 本次）
 #   4. 通过后写台账（append-only）
@@ -109,17 +112,27 @@ if (-not $last) {
     foreach ($r in $lastRev) { Write-Output ('与上次起服: ' + $r) }
 }
 
-if ($diffs.Count -eq 0) {
+# ---- 两级处置（2026-12-12 用户令）：安全关键项拦截，其余只提醒不拦截 ----
+# $safetyEnv = 真正出过事故的参数（2026-11-29 漏配致预填 76-154 tok/s 静默回退）
+$safetyEnv = @('NINFER_C7_LAZY_SCORE', 'NINFER_C7_LAZY_POOL_BLOCKS')
+$safetyDiffs = @($diffs | Where-Object { $_.Kind -eq 'env' -and $safetyEnv -contains $_.Item })
+$softDiffs   = @($diffs | Where-Object { -not ($_.Kind -eq 'env' -and $safetyEnv -contains $_.Item) })
+
+if ($softDiffs.Count -gt 0) {
+    Write-Output ('与契约: ' + $softDiffs.Count + ' 处不同（提醒，不拦截）')
+    foreach ($d in $softDiffs) { Write-Output ('  [' + $d.Kind + '] ' + $d.Item + '  契约=' + $d.Contract + '  本次=' + $d.Now) }
+} elseif ($safetyDiffs.Count -eq 0) {
     Write-Output '与契约: 无差异'
-} else {
-    Write-Output ('与契约: ' + $diffs.Count + ' 处不同')
-    foreach ($d in $diffs) { Write-Output ('  [' + $d.Kind + '] ' + $d.Item + '  契约=' + $d.Contract + '  本次=' + $d.Now) }
-    if ([string]::IsNullOrWhiteSpace($DiffReason)) {
-        Write-Output 'START-GUARD: BLOCKED -- 与契约不同且未给 -DiffReason。拒绝起服。'
-        Write-Output '================ START-GUARD END (BLOCKED) ================'
-        exit 2
-    }
+}
+if (-not [string]::IsNullOrWhiteSpace($DiffReason)) {
     Write-Output ('差异理由(-DiffReason): ' + $DiffReason)
+}
+if ($safetyDiffs.Count -gt 0) {
+    Write-Output 'START-GUARD: BLOCKED -- 安全关键项与契约不同，拒绝起服：'
+    foreach ($d in $safetyDiffs) { Write-Output ('  [' + $d.Kind + '] ' + $d.Item + '  契约=' + $d.Contract + '  本次=' + $d.Now) }
+    Write-Output '（安全项清单见本脚本 $safetyEnv；确需长期更改请先更新契约表 evidence\starts\start_contract.json）'
+    Write-Output '================ START-GUARD END (BLOCKED) ================'
+    exit 2
 }
 
 # ---- 台账 ----

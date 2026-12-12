@@ -25,6 +25,9 @@
 #include <string>
 #include <vector>
 
+// 2026-12-11 scatter-shape 诊断（临时，不转正）。
+extern "C" void ninfer_scatter_site(const char*) noexcept;
+
 namespace ninfer::models::qwen3_5::execution {
 namespace {
 
@@ -59,6 +62,7 @@ auto ordinary_batch_body(OrdinaryBatchContext& state, std::int32_t batch_size,
 
         card.ordinary_decode_batch(tokens, cache_positions, rope_positions, kv_rows, state_sources,
                                    state_destinations, envelope, hidden, logits);
+        ninfer_scatter_site("decode.cpp:62 ordinary-decode");
         ops::scatter(hidden, state_destinations, state.continuation_hidden_store,
                      state.execution.device.stream);
         ops::sample(logits, sampled,

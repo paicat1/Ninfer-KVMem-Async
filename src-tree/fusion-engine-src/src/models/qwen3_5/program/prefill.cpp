@@ -24,6 +24,9 @@
 #include <utility>
 #include <cstdio>
 
+// 2026-12-11 scatter-shape 诊断（临时，不转正）。
+extern "C" void ninfer_scatter_site(const char*) noexcept;
+
 namespace ninfer::models::qwen3_5::execution {
 namespace {
 
@@ -928,6 +931,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_pending_raw(
                                        device.stream));
             ops::speculative_select_accepted_hidden(hidden, selector_tensor, selected,
                                                     device.stream);
+            ninfer_scatter_site("prefill.cpp:931 speculative-partial-commit");
             ops::scatter(selected, destinations, state_images->continuation_hidden_store(),
                          device.stream);
         }

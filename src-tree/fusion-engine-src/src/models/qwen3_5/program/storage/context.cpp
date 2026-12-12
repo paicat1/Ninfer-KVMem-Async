@@ -2355,6 +2355,8 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
     if (host_kv_extents == nullptr || !addresses.valid(address) || target_free == 0) { return 0; }
     // 2026-12-04 slot-leak probe: released pages vs pool availability delta (observation only).
     const std::uint32_t leak_avail_before = pages.physical_pool().available_pages();
+    const std::uint32_t leak_alloc_before = pages.physical_pool().allocated_pages();
+    const std::uint32_t leak_usable_before = pages.physical_pool().usable_pages();
     // LOCAL (挂账44): profile helpers are file-level (shared with retire_pending_demote).
     const bool kDemoteProfile = demote_profile_enabled();
     const auto now_ms = [] { return demote_profile_now_ms(); };
@@ -2607,9 +2609,13 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
     }
     if (demoted != 0) {
         const std::uint32_t leak_avail_after = pages.physical_pool().available_pages();
-        std::fprintf(stderr, "[diag] slot-leak: released=%u avail_delta=%d target_free=%u\n",
+        std::fprintf(stderr,
+                     "[diag] slot-leak: released=%u avail_delta=%d target_free=%u "
+                     "avail=%u->%u alloc=%u->%u usable=%u->%u\n",
                      demoted, static_cast<int>(leak_avail_after) - static_cast<int>(leak_avail_before),
-                     target_free);
+                     target_free, leak_avail_before, leak_avail_after, leak_alloc_before,
+                     pages.physical_pool().allocated_pages(), leak_usable_before,
+                     pages.physical_pool().usable_pages());
     }
     return demoted;
 }

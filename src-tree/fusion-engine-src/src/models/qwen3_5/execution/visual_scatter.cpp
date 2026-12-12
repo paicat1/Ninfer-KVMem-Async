@@ -5,6 +5,9 @@
 
 #include <stdexcept>
 
+// 2026-12-11 scatter-shape 诊断（临时，不转正）。
+extern "C" void ninfer_scatter_site(const char*) noexcept;
+
 namespace ninfer::models::qwen3_5::detail {
 namespace {
 
@@ -34,6 +37,7 @@ void scatter_shifted_visual_embeddings(Tensor& input_embeddings, const Tensor& v
     }
     Tensor embeddings = visual_embeddings.slice(
         1, static_cast<std::int32_t>(overlap.source_begin - source_column_base), count);
+    ninfer_scatter_site("visual_scatter.cpp:37 shifted-visual");
     ops::scatter(embeddings, destination_indices, input_embeddings, stream);
 }
 

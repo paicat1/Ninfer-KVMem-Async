@@ -42,10 +42,13 @@ TextPrefillRoots text_prefill_roots(Allocator& allocator, const TextConfig& conf
     out.residual = matrix(allocator, DType::BF16, dimension(config.hidden_size), tokens);
     if (scatter_tokens != 0) {
         out.scatter_indices = vector(allocator, DType::I32, scatter_tokens);
-        if (overlay_staging) {
-            out.visual_embeddings =
-                matrix(allocator, DType::BF16, dimension(config.hidden_size), scatter_tokens + 1);
-        }
+    }
+    // Overlay residency must hold staging columns even when this chunk contains no visual
+    // tokens of its own: the MTP consumer span starts one position before the item, so the
+    // shifted MTP input can name the item's first column from a purely textual chunk.
+    if (overlay_staging) {
+        out.visual_embeddings =
+            matrix(allocator, DType::BF16, dimension(config.hidden_size), scatter_tokens + 1);
     }
     return out;
 }

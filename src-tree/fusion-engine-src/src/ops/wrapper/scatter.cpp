@@ -4,7 +4,16 @@
 #include "ops/launcher/scatter.h"
 
 #include <cstddef>
+#include <cstdio>
 #include <stdexcept>
+
+// 2026-12-11 scatter-shape 诊断（临时，不转正）：调用点由各 .cpp 在调用前设置，
+// 抛形状错时把三张量的 ne 一起打印，供归因到具体调用点。线程局部＝同线程调用栈有效。
+namespace {
+thread_local const char* g_scatter_site = "<unset>";
+}
+
+extern "C" void ninfer_scatter_site(const char* site) noexcept { g_scatter_site = site; }
 
 namespace ninfer::ops {
 
@@ -15,6 +24,15 @@ void scatter(const Tensor& src, const Tensor& indices, Tensor& dst, cudaStream_t
     if (src.ne[2] != 1 || src.ne[3] != 1 || dst.ne[2] != 1 || dst.ne[3] != 1 ||
         indices.ne[1] != 1 || indices.ne[2] != 1 || indices.ne[3] != 1 || src.ne[0] != dst.ne[0] ||
         indices.ne[0] != src.ne[1]) {
+        std::fprintf(stderr,
+                     "[diag] scatter-shape: site=%s src=[%d,%d,%d,%d] idx=[%d,%d,%d,%d] "
+                     "dst=[%d,%d,%d,%d]\n",
+                     g_scatter_site, static_cast<int>(src.ne[0]), static_cast<int>(src.ne[1]),
+                     static_cast<int>(src.ne[2]), static_cast<int>(src.ne[3]),
+                     static_cast<int>(indices.ne[0]), static_cast<int>(indices.ne[1]),
+                     static_cast<int>(indices.ne[2]), static_cast<int>(indices.ne[3]),
+                     static_cast<int>(dst.ne[0]), static_cast<int>(dst.ne[1]),
+                     static_cast<int>(dst.ne[2]), static_cast<int>(dst.ne[3]));
         throw std::invalid_argument("scatter: expected src [D,V], indices [V], dst [D,T]");
     }
     if (src.ne[0] < 0 || src.ne[1] < 0 || dst.ne[1] < 0) {

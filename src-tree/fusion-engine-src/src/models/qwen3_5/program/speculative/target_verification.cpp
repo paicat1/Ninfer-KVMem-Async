@@ -4,6 +4,9 @@
 #include "ninfer/ops/speculative_round.h"
 #include "models/qwen3_5/program/speculative/step_graph_profile.h"  // S9
 
+// 2026-12-11 scatter-shape 诊断（临时，不转正）。
+extern "C" void ninfer_scatter_site(const char*) noexcept;
+
 namespace ninfer::models::qwen3_5::execution {
 
 void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_store,
@@ -44,6 +47,7 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
     ops::speculative_select_accepted_hidden(frame.target_hidden, frame.accepted_drafts,
                                             frame.selected_hidden, execution.device.stream);
     step_graph_record(9, execution.device.stream);  // S9：选择 hidden 完成（切点 3）
+    ninfer_scatter_site("target_verification.cpp:47 verify-accept");
     ops::scatter(frame.selected_hidden, frame.state_destination_slots, continuation_hidden_store,
                  execution.device.stream);
 }

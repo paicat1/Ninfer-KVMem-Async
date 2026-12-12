@@ -20,6 +20,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <cstring>
 #include <limits>
@@ -355,6 +356,21 @@ HybridAdmissionQuote ProgramImpl::hybrid_quote(const PreparedPromptData& prompt,
                 break;
             }
         }
+        // 2026-12-11 admission 诊断（临时，不转正）：matched_prefix_tokens / first_mismatch。
+        // 用 d11d0fe 已记录的 path_matched_blocks / path_break_at_block（块=64 token），不动头文件。
+        std::fprintf(stderr,
+                     "[diag] admission: prompt_tokens=%zu matched_tokens=%u first_mismatch=%u "
+                     "matched_blocks=%u break_block=%u candidates=%zu beyond=%u invalid=%u "
+                     "tail_mismatch=%u selected=%d selected_frontier=%u\n",
+                     prompt.token_ids.size(),
+                     static_cast<unsigned>(match.path_matched_blocks * kBlock),
+                     static_cast<unsigned>(match.path_break_at_block * kBlock),
+                     static_cast<unsigned>(match.path_matched_blocks),
+                     static_cast<unsigned>(match.path_break_at_block), match.candidates.size(),
+                     static_cast<unsigned>(match.snapshot_beyond_prompt),
+                     static_cast<unsigned>(match.invalid_snapshot),
+                     static_cast<unsigned>(match.tail_mismatch), selected ? 1 : 0,
+                     selected ? static_cast<unsigned>(selected->frontier) : 0U);
     }
 
     HybridAdmissionQuote out;
@@ -615,6 +631,15 @@ bool ProgramImpl::hybrid_stage(HybridMaterializationTransaction& transaction,
     if (n != quote.summary.prompt_tokens) {
         throw std::logic_error("hybrid admission prompt changed after its quote");
     }
+    // 2026-12-11 超池重建诊断（临时，不转正）：reuse==0 时不走下方 match，故在此用 quote 摘要打印。
+    std::fprintf(stderr,
+                 "[diag] hybrid-stage: prompt_tokens=%u reuse_frontier=%u quote_matched_tokens=%u "
+                 "quote_first_mismatch=%u quote_matched_blocks=%u quote_break_block=%u\n",
+                 n, quote.reuse_frontier,
+                 static_cast<unsigned>(quote.summary.path_matched_blocks * kBlock),
+                 static_cast<unsigned>(quote.summary.path_break_at_block * kBlock),
+                 static_cast<unsigned>(quote.summary.path_matched_blocks),
+                 static_cast<unsigned>(quote.summary.path_break_at_block));
     hybrid_->poll();
     pc::PrefixCacheIndex& index = hybrid_->index();
     const std::uint32_t reuse   = quote.reuse_frontier;

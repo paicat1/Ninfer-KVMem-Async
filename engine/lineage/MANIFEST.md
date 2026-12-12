@@ -9,8 +9,6 @@
 | **RC1** | S13 / I3b_step13 | `ninfer-serve-RC1.exe` | 1272 | `322A972D6596A16D384A7565F2071978F98CBF7EBA52F32B85546E247F9E9495` |
 | **RC2** | SYM3 | `ninfer-serve-RC2.exe` | 1313.2 | `9453FFC6FF077252C6102EE43A77F684A25294E937C1A3420A30A93B1995E89B` |
 | **RC3** | OFFI | `ninfer-serve-RC3.exe` | 1314 | `3543AD189D2F7A763F69125CE9E67DFE0781EA4BDCC420754A8F6F13A8FACE91` |
-| **RC4** | PG1 | `ninfer-serve-RC4.exe` | 1272.2 | `1000EAAA486F2A52569098ED8C90B201614726583DB195164092A93919FBB0D9` |
-| **RC5** | PG2 | `ninfer-serve-RC5.exe` | 1272.2 | `5B34F211D7C6990931C823B1FC5D52A16B8E6CDA5C6874B9F0F2B0833BEEA5D0` |
 
 ## 代号含义
 
@@ -43,16 +41,7 @@
 
 | 代号 | 文件 | 大小 (MB) | SHA256 | 用途 / 依赖方 |
 |---|---|---|---|---|
-| I3b_step1_20261013 | `I3b_step1_20261013.exe` | 1272 | `C5BE13603A88D3326C051900B19D07EBB2921A29A84C84C37623C413F419BDAA` | 步级仪表 · decode 轮 wall 四分解（submit/wait/post/rest），NINFER_STEP_PROFILE=1（依赖方：registry 档案） |
-| I3b_step2_20261013 | `I3b_step2_20261013.exe` | 1272 | `AE81E9FC5D02C880AAF2ECD389BE2EDD3AF4895A2E7007B3E13C06E8ABE014DE` | 步级仪表 · 提交段五分（rows/pre/launch/sync/harvest）（依赖方：registry 档案） |
-| I3b_step3b_20261014 | `I3b_step3b_20261014.exe` | 1272 | `E8FEE6B63D5A745185237D73BEB62A6EB1A7FE38F91605F11FFA29B24468A01B` | 图内事件四区间 + capture 节点计数（1107）（依赖方：ablate_run / bisect_env 默认件） |
-| I3b_step4_debug_20261014 | `I3b_step4_debug_20261014.exe` | 1272 | `DAC82A481D1B8976CD6C2718DC6B9FE9CBA68101B0C3F6E6D812AB63A1BFB745` | 谷态实测调试件（依赖方：registry 档案） |
-| I3b_step7_split_20261014 | `I3b_step7_split_20261014.exe` | 1272 | `8EA8F08B9D9D0591C01E5474E4728D50C438C54B3F22B5BB276195748C711591` | 拆分件（谷监视起服）（依赖方：valley_watch 写死） |
-| I3b_step9_verifysplit_20261014 | `I3b_step9_verifysplit_20261014.exe` | 1272 | `CFE36B75ABA559E57323C6419E6B245DDDCC4CB8FBB328250703397A72137F6E` | 校验拆分件（PDL A-B-A）（依赖方：pdl_aba 写死） |
-| I3b_step10_rtpdl_20261015 | `I3b_step10_rtpdl_20261015.exe` | 1272 | `888316002BDABB4B4DA2B7D3046EEEB7CB3AF6DD869268DAC07826AA8FCB5A36` | rtpdl 件（夜班 / 谷发生率）（依赖方：night_shift / valley_incidence / valley_load_incidence 默认） |
-| I3b_step11_gdn_residency_20261015 | `I3b_step11_gdn_residency_20261015.exe` | 1272 | `4CC934701291D94E3892A858F77D73F4FE5D7E1FB49B6512FAB89E1484F37A6D` | GDN 驻留件（S13 谷实验）（依赖方：valley_s13 / valley_s13_v2 默认） |
 | G2_default_depth1 | `G2_default_depth1.exe` | 1272.4 | `0BCF764682AC236425EC5D37E02F8EDE1A76500BB22DB87DB663FD393CF12647` | depth=1 默认件（曾被同 sha 逐字节恢复）（依赖方：纪律记录） |
-| H1_54fix_20261013 | `H1_54fix_20261013.exe` | 1272.5 | `F8267B60286AEF011E30092E0CAB8A9DF4A4CF58DFA03A3D0136570FA274844F` | 首轮极快 / 谷深 / 超池 500 风险约 11%（v2 已修）；仅回滚锚（依赖方：registry 档案） |
 
 ## patch23 验收候选件（2026-10-31 提取归档）
 
@@ -61,7 +50,6 @@
 
 | 代号 | 文件 | 大小 (MB) | SHA256 | 用途 / 来源 |
 |---|---|---|---|---|
-| p23-candidate | `ninfer-serve-p23-candidate.exe` | 1313 | `DC54AE08BE88ECBF52D38AF5EC90165AD53C497CA22204C4521D2D9E58BD9DB4` | patch23 验收候选（配套 pdb 同目录） |
 
 ## 谱系快照件（2026-10-31 从 safety_backups 封存）
 
@@ -69,11 +57,6 @@
 
 | 代号 | 文件 | 大小 (MB) | SHA256 | 说明 |
 |---|---|---|---|---|
-| legacy-20261013_025429 | `ninfer-serve-legacy-20261013_025429.exe` | 1273 | `A070A62D420CFFA830065B7F31A087FF3E63B353DF8FF8F8B3E6FA7413D44E86` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
-| legacy-20261013_085713 | `ninfer-serve-legacy-20261013_085713.exe` | 1272 | `0B4D1B65121E933B0FC26520A64113E409DBAF04B47483100AC5EBCDA11C236E` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
-| legacy-20261014_000017 | `ninfer-serve-legacy-20261014_000017.exe` | 1273 | `174F4DEF6332C5EC38B57F2D0421131F0A21EFE3ED69073F02BC5068D88FD581` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
-| legacy-20261015_191745 | `ninfer-serve-legacy-20261015_191745.exe` | 1272 | `CA364B1B1566AB7288080FA33F8A598306A5A6EEDE98F0CC79C950BC12A0BAE3` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
-| legacy-20261015_234626 | `ninfer-serve-legacy-20261015_234626.exe` | 1272 | `7D7B9489124CE5F2FE6278B708389DF400042C95292EBA517EE3BFAD5FB0772F` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
 
 ## B2 件（2026-10-31 从 .temp\build-1208a 提取封存）
 
@@ -81,7 +64,6 @@
 
 | 代号 | 文件 | 大小 (MB) | SHA256 | 说明 |
 |---|---|---|---|---|
-| B2-20261027 | `ninfer-serve-B2-20261027.exe` | 1272.2 | `A81C843F5256E669C8FE9E0DAA3786C26A19805966CCE3A5E2EB3238587645C4` | 唯一副本，已从 .temp 树提取 |
 
 
 ### 保留裁决（2026-10-31，用户令）
@@ -100,6 +82,14 @@
 | PG3-20261031 | `ninfer-serve-PG3-20261031.exe` | 1272.2 | `90FB3869D43127566171E08064EF72126B16BD5C8D2087E554FB936BD2FA287C` | P3-20 step-gap 插桩（`mtp step` 打点 + `ensure_ring_room` 分段），source 2336ba3（2026-11-01 订正：原登记 7e14453；依据=PG3 二进制命中 NINFER_MTP_FIXED_W 字面量 + PE 编译戳 10-31 13:05:53 晚于 2336ba3 提交 13:05:41）；2026-11-01 补档（与 RC7 442DF906 为不同字节） |
 | RC8 | `ninfer-serve-RC8.exe` | 1272.2 | `B93B179176A0DC239C2C2EB158E8CDAE8264F1DBA6149D13B9D1E8E2FC6291C0` | **主线现役件（2026-11-04 用户令转正）**：2026-11-03 23:23 编（s6_1208a 管线），source 2336ba3 + 6 文件未提交 conv/draft/startup 扩展（非 Q8 conv 投影 workspace 修正，22:52 改/23:23 编）。DFlash2 唯一起服实证件：swift15_dflash2.ninfer + --spec dflash2 接受率 17.3%/19.9%、decode 87-93 tok/s（构建史 §203）；二进制标记 NINFER_MTP_FIXED_W/STEP_PROFILE/DEMOTE_PROFILE 全 HIT；ARCH-GATE 384/384 sm_120a、0 sm_86、0 PTX（work\draft\arch_gate_B93B.log）。现役位 self-built-20261008 已同步部署同 sha |
 | FIXA-20261105 | `ninfer-serve-FIXA-20261105.exe` | 1272.2 | `F814B07A2B71ED4E91CC709E4C06B3972852650C7C55229F17D7CDADDC8AE9AB` | 修法 A：`spare_prefix_pages` 保护待发布 capture 前缀（source = 2336ba3 + 本次 `program_impl.h`/`context.cpp` 未提交改动 `+31/-9`）；2026-11-05 07:22 编，ARCH-GATE 384/384 sm_120a、0 sm_86、0 PTX；起服 57344 / 推理 0.8 s；现役位已换装同 sha |
+
+
+## 2026-12 封存（在役历史，2026-12-11 审计补登）
+
+| 代号 | 原代号 | 文件 | 大小 (MB) | SHA256 |
+|---|---|---|---|---|
+| 20261128-fix123D | - | `ninfer-serve-20261128-fix123D-7E1618F8.exe` | 659.4 | `7E1618F8F7C50DAD6038DBD1F1DDC79CBC6D899F7771A7CE3CD68E201A50A818` |
+| A03182D0-pre5C976DFB | 在役位 A03182D0 | `ninfer-serve-A03182D0-pre5C976DFB-20261211.exe` | 659.5 | `A03182D04738CF44597BE70D01329EDD4A17C01303C236A33E10B7A2CC7ACC83` |
 
 ## 附录 A：全量 sha 底账（2026-10-31 实测）
 
@@ -170,3 +160,27 @@
 - 引擎树发布机械化 20261210_152959：line-coder390@6bf45c4 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261210_222233：line-coder390@d87a2b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261211_133755：line-coder390@d11d0fe 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+| **A03182D0-pre5C976DFB-20261211** | 在役位 A03182D0 | `ninfer-serve-A03182D0-pre5C976DFB-20261211.exe` | 659.5 | `A03182D04738CF44597BE70D01329EDD4A17C01303C236A33E10B7A2CC7ACC83` |
+
+## 附录 B：已无实体件的封存记录（2026-12-11 资产审计）
+
+以下条目在正文表登记过，但文件已不在 `engine\lineage`（历史清理/未保留）；保留原始行备追溯，不计入 `engine_assets.ps1 gate` 的「文件数==行数」判定。
+
+| **RC4** | PG1 | `ninfer-serve-RC4.exe` | 1272.2 | `1000EAAA486F2A52569098ED8C90B201614726583DB195164092A93919FBB0D9` |
+| **RC5** | PG2 | `ninfer-serve-RC5.exe` | 1272.2 | `5B34F211D7C6990931C823B1FC5D52A16B8E6CDA5C6874B9F0F2B0833BEEA5D0` |
+| I3b_step1_20261013 | `I3b_step1_20261013.exe` | 1272 | `C5BE13603A88D3326C051900B19D07EBB2921A29A84C84C37623C413F419BDAA` | 步级仪表 · decode 轮 wall 四分解（submit/wait/post/rest），NINFER_STEP_PROFILE=1（依赖方：registry 档案） |
+| I3b_step2_20261013 | `I3b_step2_20261013.exe` | 1272 | `AE81E9FC5D02C880AAF2ECD389BE2EDD3AF4895A2E7007B3E13C06E8ABE014DE` | 步级仪表 · 提交段五分（rows/pre/launch/sync/harvest）（依赖方：registry 档案） |
+| I3b_step3b_20261014 | `I3b_step3b_20261014.exe` | 1272 | `E8FEE6B63D5A745185237D73BEB62A6EB1A7FE38F91605F11FFA29B24468A01B` | 图内事件四区间 + capture 节点计数（1107）（依赖方：ablate_run / bisect_env 默认件） |
+| I3b_step4_debug_20261014 | `I3b_step4_debug_20261014.exe` | 1272 | `DAC82A481D1B8976CD6C2718DC6B9FE9CBA68101B0C3F6E6D812AB63A1BFB745` | 谷态实测调试件（依赖方：registry 档案） |
+| I3b_step7_split_20261014 | `I3b_step7_split_20261014.exe` | 1272 | `8EA8F08B9D9D0591C01E5474E4728D50C438C54B3F22B5BB276195748C711591` | 拆分件（谷监视起服）（依赖方：valley_watch 写死） |
+| I3b_step9_verifysplit_20261014 | `I3b_step9_verifysplit_20261014.exe` | 1272 | `CFE36B75ABA559E57323C6419E6B245DDDCC4CB8FBB328250703397A72137F6E` | 校验拆分件（PDL A-B-A）（依赖方：pdl_aba 写死） |
+| I3b_step10_rtpdl_20261015 | `I3b_step10_rtpdl_20261015.exe` | 1272 | `888316002BDABB4B4DA2B7D3046EEEB7CB3AF6DD869268DAC07826AA8FCB5A36` | rtpdl 件（夜班 / 谷发生率）（依赖方：night_shift / valley_incidence / valley_load_incidence 默认） |
+| I3b_step11_gdn_residency_20261015 | `I3b_step11_gdn_residency_20261015.exe` | 1272 | `4CC934701291D94E3892A858F77D73F4FE5D7E1FB49B6512FAB89E1484F37A6D` | GDN 驻留件（S13 谷实验）（依赖方：valley_s13 / valley_s13_v2 默认） |
+| H1_54fix_20261013 | `H1_54fix_20261013.exe` | 1272.5 | `F8267B60286AEF011E30092E0CAB8A9DF4A4CF58DFA03A3D0136570FA274844F` | 首轮极快 / 谷深 / 超池 500 风险约 11%（v2 已修）；仅回滚锚（依赖方：registry 档案） |
+| p23-candidate | `ninfer-serve-p23-candidate.exe` | 1313 | `DC54AE08BE88ECBF52D38AF5EC90165AD53C497CA22204C4521D2D9E58BD9DB4` | patch23 验收候选（配套 pdb 同目录） |
+| legacy-20261013_025429 | `ninfer-serve-legacy-20261013_025429.exe` | 1273 | `A070A62D420CFFA830065B7F31A087FF3E63B353DF8FF8F8B3E6FA7413D44E86` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
+| legacy-20261013_085713 | `ninfer-serve-legacy-20261013_085713.exe` | 1272 | `0B4D1B65121E933B0FC26520A64113E409DBAF04B47483100AC5EBCDA11C236E` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
+| legacy-20261014_000017 | `ninfer-serve-legacy-20261014_000017.exe` | 1273 | `174F4DEF6332C5EC38B57F2D0421131F0A21EFE3ED69073F02BC5068D88FD581` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
+| legacy-20261015_191745 | `ninfer-serve-legacy-20261015_191745.exe` | 1272 | `CA364B1B1566AB7288080FA33F8A598306A5A6EEDE98F0CC79C950BC12A0BAE3` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
+| legacy-20261015_234626 | `ninfer-serve-legacy-20261015_234626.exe` | 1272 | `7D7B9489124CE5F2FE6278B708389DF400042C95292EBA517EE3BFAD5FB0772F` | 10-13~15 谱系快照（原 safety_backups\exe_lineage_*），2026-10-31 封存 |
+| B2-20261027 | `ninfer-serve-B2-20261027.exe` | 1272.2 | `A81C843F5256E669C8FE9E0DAA3786C26A19805966CCE3A5E2EB3238587645C4` | 唯一副本，已从 .temp 树提取 |

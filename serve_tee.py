@@ -368,8 +368,11 @@ def main(argv):
     #   三者都是 env、不进 argv，于是日志里永远看不到实际生效值，只能靠 restored= 反推。
     # 2026-11-29：只列 10 个键时，两条起服路径的差异无法从头部验证（C7/TERNARY/REUSE 都看不见）。
     #   改为列出全部起服相关键；新增键必须同步加进来，否则"两路一致"无法举证。
+    # 2026-12-11：补 NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS——契约 16 键、白名单原 15 键，
+    #   唯一缺口；env_for_launch 已注入但日志不打印 ⇒ 头部无法逐项举证。补后 16==16。
     _env_keys = ("NINFER_KV_WINDOW", "NINFER_KV_RETRIEVE", "NINFER_KV_RETRIEVE_SHARE",
                  "NINFER_TERNARY_KVMEM_SCORE_BUDGET", "NINFER_TERNARY_KVMEM_SCORE",
+                 "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS",
                  "NINFER_KV_SINK", "NINFER_KV_RING", "NINFER_HOST_PAGEABLE",
                  "NINFER_KV_REUSE_HOSTBACKED", "NINFER_C7_LAZY_SCORE",
                  "NINFER_C7_LAZY_POOL_BLOCKS",

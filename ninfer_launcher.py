@@ -56,10 +56,12 @@ ENGINE_DIR  = os.path.dirname(ENGINE)
 # 2026-10-17 恢复：本行原指向 engine\self-built-20261008\ninfer-serve.exe；该文件被误删后我先改成谱系件，
 #   但**正确修法是恢复文件**（已用同 sha 的 lineage\G2_default_depth1.exe 逐字节拷回）⇒ 指针一并改回原路径，行为不变。
 # 2026-11-27（乙）：曾指向 B 计划件。
-# 2026-12-09（#68-R，用户令"更新启动器，我自己启服"）：改指现役位 engine\self-built-20261008\ninfer-serve.exe
-#   （A03182D04738CF44，#61 件，#63 已登记治理基线在役）；build-1208b 实件为 108016D2（12-06 旧件）。
-#   换代链：108016D2（12-06）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15 起）。
-ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 A03182D04738CF44
+# 2026-12-11（5C976DFB 转正）：改指现役位 engine\self-built-20261008\ninfer-serve.exe
+#   （5C976DFBBDB7E8E1，691,231,744 B；步长/rows 修复 + 分段打点）；build-1208b 实件为 108016D2（12-06 旧件）。
+#   换代链：108016D2（12-06）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15）→ 5C976DFB（12-11 20:05 起）→ 9F21AE87（12-12 11:24 起）。
+# 2026-12-12（9F21AE87 转正）：req#160 scatter 500 根因修复件上位（MTP overlay chunk 边界 off-by-one；
+#   交叉审核双侧收敛：原条件重放 312 msgs/media 23/200K done+scatter-shape 0，详构建史 §280）。
+ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 9F21AE87158F7B53
 # 2026-10-31：16 个 DLL（libcurl/z/cublas/avcodec…）只在 self-built-20261008\；lineage\ 件零 DLL。
 # 启动器直跑 lineage\*.exe 时必须把 DLL 目录放进 PATH，否则加载器报 libcurl.dll / z.dll 缺失。
 DLL_DIR = os.path.join(ROOT, "engine", "self-built-20261008")
@@ -96,12 +98,12 @@ def _registry_seed():
     #  ③ label/时间/大小等冗长实况不再拼进下拉（见 engine_display），选中件实况在状态行展示。
     _VARIANTS = os.path.join(ROOT, "engine", "variants")
     return [
-        {"label": "★★★现役 · A03182D0（20261209 · probe-drop 门控 + arena 日志）",
+        {"label": "★★★现役 · 9F21AE87（20261212 · req#160 scatter 500 根因修复）",
          "path": ENGINE_SELF,
-         "tags": ["现役", "A03182D0", "probe-drop门控", "arena日志"],
-         "note": "2026-12-09 19:15 部署至现役位。sha16 A03182D04738CF44，691,492,352 B；base_commit 4a41ac5。"
-                 "换代链：5CB1340D（11-27 B 计划）→ 108016D2（12-06 500 修复）→ E73A1558（12-09 11:36）→ A03182D0。",
-         "status": "生产", "added": "2026-12-09", "replaced_by": "",
+         "tags": ["现役", "9F21AE87", "req160修复", "overlay-staging外提"],
+         "note": "2026-12-12 11:24 部署至现役位。sha16 9F21AE87158F7B53，691,359,232 B；含 req#160 根因修复（workspace.h overlay 分配门外提 + text.cpp staging 外提，MTP overlay chunk 边界 off-by-one）。"
+                 "换代链：5CB1340D（11-27 B 计划）→ 108016D2（12-06）→ E73A1558（12-09）→ A03182D0（12-09 19:15）→ 5C976DFB（12-11 20:05）→ 9F21AE87（12-12 11:24）。",
+         "status": "生产", "added": "2026-12-12", "replaced_by": "",
          "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"},
         {"label": "★offi · 官方链 14.44 + 符号（判决件 · 20261019）",
          "path": os.path.join(ROOT, "engine", "lineage", "ninfer-serve-RC3.exe"),
@@ -411,8 +413,8 @@ KV_POOL_TOKENS_FALLBACK = 115200
 # 2026-11-14 修：以下三项经 7 次实测（evidence/repro/kv_window_matrix_28k_80k.md）确认有误
 #   WINDOW 32768 → 工作窗口只有 512 块；RETRIEVE 8192 → 52K prompt prefill 只剩 141；
 #   SCORE_BUDGET 此前根本没注入，引擎自带 32768 默认，同样锁在 512 块。
-#   现在 WINDOW 由 kvwindow 维度覆盖，SCORE_BUDGET 恒 ≥ 131072，RETRIEVE 由 retrieve 维度决定（当前默认 122,880）。
-#   2026-12-09（路线2 生产档）：默认 = 115.2k 池 / 122,880 窗口 / 122,880 检索（= PRESET ②）；
+#   现在 WINDOW 由 kvwindow 维度覆盖，SCORE_BUDGET 恒 ≥ 131072，RETRIEVE 由 retrieve 维度决定（当前默认 34,560）。
+#   2026-12-11（路线2 生产档 + RET 转正）：默认 = 115.2k 池 / 122,880 窗口 / 34,560 检索（= PRESET ②）；
 #   2026-11-27 的 120,000 保留为「120k」档（池更小时压力区封顶更早）。
 KV_ENV = {
     "NINFER_KV_WINDOW":          "122880",    # 生产默认（115.2k 池 / 122,880 窗口）；GUI 由 kvwindow 维度覆盖
@@ -420,7 +422,7 @@ KV_ENV = {
     # 本表的值只在"不经 GUI 的直载路径"生效——GUI 路径由 env_for_launch 的维度覆盖，
     #   默认档见 DEFAULTS["kvwindow"] / DEFAULTS["retrieve"]。
     #   池 1,800 页前提下：非压力份额 = 1,800×60% = 1,080 页；压力区 = 1,800−80 = 1,720 页；
-    #   检索 122,880（1,920 块名义值）实际受这两道封顶。旧 1,920 页的 1,152/1,840 作废。
+    #   检索 34,560（540 页/轮，2026-12-11 转正）实际受这两道封顶；旧 122,880（1,920 块名义值）保留为对照档。
     "NINFER_KV_RETRIEVE":        "34560",    # 2026-12-11 转正：540 页/轮（五臂召回+三点 rows 实测背书）；GUI 维度仍可覆盖
     # 刀5 懒打分的池页数（直载路径也要给对；GUI 路径由 env_for_launch 按当前池覆盖）。
     "NINFER_C7_LAZY_POOL_BLOCKS": "1800",
@@ -646,8 +648,8 @@ ANCHOR_SIZE_TOKENS = {"8k": 8192, "16k": 16384, "32k": 32768,
                       "64k": 65536, "128k": 131072}
 
 ANCHOR_OPTIONS = {
-    "off": ("关（不启用长锚 · 非默认）", []),
-    "on":  ("开 · 启用长前缀锚（★默认）", []),
+    "off": ("关 · 不启用长锚（★默认，2026-12-11 起）", []),
+    "on":  ("开 · 启用长前缀锚（opt-in）", []),
 }
 ANCHOR_SIZE_OPTIONS = {
     "auto": ("自动 · 按当前 KV 池推荐（★建议）", []),
@@ -923,7 +925,7 @@ DIMENSIONS_MAP = {key: table for key, _label, table in DIMENSIONS}  # 联动用�
 
 # 默认组合（2026-12-09 路线2 生产档 = PRESET ②）：
 #   model=swift / spec=k3 / kv=rk8v4 / ctx=256k / kvcap=115.2k / kvwindow=120k /
-#   retrieve=122880 / graph=64 / vision=overlay / arith=on / anchor=on / reqlog=off。
+#   retrieve=34.5k / graph=64 / vision=overlay / arith=on / anchor=off / reqlog=off（2026-12-11 转正）。
 #   依据：224,874 token 十二码 12/12（L3 232.0s；当前在役件 csd224 234.5s，构建史 §273），
 #   池 1,800 页（115,200）落在 WDDM 快带。DFlash2 d5 @80k（struct 196.7）保留为 PRESET ① 速度基线。
 #   历史：2026-11-14 默认曾是 SWIFT + d5 @80k（六臂同池速度最高）；2026-12-09 按路线2 改生产档。
@@ -941,8 +943,9 @@ DEFAULTS = {
     "reqlog": "off", "async": "on", "asyncdepth": "2",
     "adaptivemtp": "off",  # 2026-10-31：投机自适应默认关（定稿 k3 固定不变；opt-in 开启，仅 spec=mtp 生效）
     "fp16state": "off",  # 2026-10-20 #47 条件档接入；**默认 FP32（关）—— 用户后令：默认应 FP32，fp16 作 opt-in 开关保留**
-    "anchor": "on",        # 2026-11-24 交付口径改默认开：第二轮省 229s（284.1→55.4，有源）；
-                           # 首轮 +18.9s 为单点差分、未受控，且与刀5 时代 +0.2s 结论矛盾在案（挂账）
+    "anchor": "off",       # 2026-12-11 用户裁决：默认关锚。单任务长期迭代按关锚口径验证，
+                           # 开锚只省"下一轮 prefill"且未在真实长迭代里验证；GUI 可手动开。
+                           # 旧注释保留：2026-11-24 曾改默认开（两轮 231s，turn2 5.1×），首轮 +18.9s 未受控。
     "anchorsize": "auto",  # 2026-11-06：默认按 KV 池推荐
     "arith": "on",         # 2026-12-09：生产档 115.2k 必须 arith（非 arith 高池起不来）；
                            # 旧默认 off 是 Coder390 32-51k 小池时代的设定
@@ -960,12 +963,12 @@ LEGACY_VALUE_MAP = {
 #   「构建史 §N」为可追溯出处，「无构建史出处」表示该数字仅存在于本文件注释，未经文档登记。
 DIM_TIPS = {
     "channel": "【口径 2026-11-07 实测，未复测；无构建史出处】显示通道（不是引擎旗标，引擎改不了系统显示输出）。auto=读 nvidia-smi 判断；igpu=显示器接核显（5080 used ~60 MiB，桌面不占独显，推荐）；dgpu=显示器接独显（桌面占 ~1.1 GiB，池只能开小）。实测：同件同参数 65,536 池，引擎内 free 927.0 MiB(iGPU) vs 640.5 MiB(dGPU)。⚠ 只有核显通道能把那 ~1.1 GiB 还给引擎；独显通道拿不回来。",
-    "anchor": "长前缀锚开关（2026-11-06 用户令）。开 = 下发 --auto-long-anchors + --long-anchor-spacing N + --max-long-anchors-per-continuation 4；关 = 完全不下发锚旗标，起服行为与旧版逐字一致（非默认；默认开，2026-11-24 交付口径）。\n**收益是「让下一轮少做 prefill」，不加速本轮 prefill**。\n⚠ 本仓 --long-anchor-spacing 是私有锚之间的最小间距，不是 tancau 的 32K 绝对步长；右侧信息区会按当前 KV 池给出推荐值与完整计算过程。",
+    "anchor": "长前缀锚开关（2026-11-06 用户令）。开 = 下发 --auto-long-anchors + --long-anchor-spacing N + --max-long-anchors-per-continuation 4；关 = 完全不下发锚旗标，起服行为与旧版逐字一致（★默认关，2026-12-11 用户裁决；开为 opt-in）。\n**收益是「让下一轮少做 prefill」，不加速本轮 prefill**。\n⚠ 本仓 --long-anchor-spacing 是私有锚之间的最小间距，不是 tancau 的 32K 绝对步长；右侧信息区会按当前 KV 池给出推荐值与完整计算过程。",
     "anchorsize": "锚大小（--long-anchor-spacing，token）。**自动** = 按当前 KV 池容量算：池页数 − 工作集 256 页 − decode 余量 200 页，取不超过余量的最大 2 次幂（报告 §14.4 门槛 + §14.13 公式法）。也可手选 8K/16K/32K/64K/128K。\n⚠ 256 页工作集来自 tancau 原型推导，本仓未实测；推荐值仅供起步，需实机验证。\n⚠ --long-anchor-spacing 必须配 --auto-long-anchors，启动器开锚时已一并下发。",
     "adaptivemtp": "投机自适应（--adaptive-mtp）：每轮在 3..--draft-tokens 间按 drafts 实测存活率 + 轮成本自动选宽度（贪心输出不变）。**仅 --spec mtp（k1..k15）有效**，k0/DFlash2 不适用。2026-10-31 接入，实测数据待补。",
     "async": "异步页流水 A/B 开关（NINFER_ASYNC_DEMOTE）。**开**=默认（搬运与计算重叠，本线核心改进）；**关**=同步批回退（OFF 对照臂）。实测：单发超池打平（r=1.13）、深轮重载净收益成立（r=0.801，最深段≈2×）。改档需重启 serve；做 A/B 时只切这一项、其余不动。",
     "asyncdepth": "异步页流水深度（NINFER_ASYNC_DEMOTE_DEPTH）= 同时 in-flight 的 demote 批数，配合上面的 A/B 开关使用（开关关=同步回退，此时深度无效）。浅载三档实测（2026-10-19）：2 批 avg 187.1 > 同步 183.6 > 1 批 182.6——2 批最优、1 批半流水反而最差；**深载分档（3/4 批）尚未实测**，保守默认 2。",
-    "fp16state": "【口径 2026-10-20 实测，未复测；构建史 §145】GDN 循环状态存储精度（--gdn-state-fp16）。**开**=状态以 FP16 存储（recurrence 仍 FP32 计算，仅轮间存储取整）；**关**=FP32（历史配置）。2026-10-20 IQ3_S 过门实测（构建史 §145）：收益=host state pinned **1.15 GiB→598.6 MiB（减半，≈550 MiB 池/上下文余量）**；质量=**agent 红线域 5/5 逐字全过**（代码/JSON/逐字复述/shell）+ **reasoning 8/8 全等**，开放式解释 prompt 6/8 条件档（p6/p7 各一处同义改写，如“图对象/图结构”）⇒ **默认 FP32（关）；fp16 按需 opt-in 开启**（用户 2026-10-20 后令：默认应 FP32，开关保留）；要绝对逐字复现的旧工作流请关。历史三件（sym3 / offi / S13）均实证支持该旗标；现役 A03182D0 未单独复测（同源，按 opt-in 使用）。",
+    "fp16state": "【口径 2026-10-20 实测，未复测；构建史 §145】GDN 循环状态存储精度（--gdn-state-fp16）。**开**=状态以 FP16 存储（recurrence 仍 FP32 计算，仅轮间存储取整）；**关**=FP32（历史配置）。2026-10-20 IQ3_S 过门实测（构建史 §145）：收益=host state pinned **1.15 GiB→598.6 MiB（减半，≈550 MiB 池/上下文余量）**；质量=**agent 红线域 5/5 逐字全过**（代码/JSON/逐字复述/shell）+ **reasoning 8/8 全等**，开放式解释 prompt 6/8 条件档（p6/p7 各一处同义改写，如“图对象/图结构”）⇒ **默认 FP32（关）；fp16 按需 opt-in 开启**（用户 2026-10-20 后令：默认应 FP32，开关保留）；要绝对逐字复现的旧工作流请关。历史三件（sym3 / offi / S13）均实证支持该旗标；现役 5C976DFB 未单独复测（同源，按 opt-in 使用）。",
     "spec":   "【口径 2026-11-14 六臂，构建史 §222】投机解码（只加速解码），两种头互斥、换头必须换件。"
               "k0=无投机；k1..k15=MTP（K 越大猜得越多，引擎上限 15）；d1..d15=DFlash2（同理）。"
               "**512-token prompt / 四负载 / cache 0 同口径**："
@@ -1013,7 +1016,7 @@ DIM_TIPS = {
               "都是在 graph64 下取得的，SWIFT 档不再需要 192（旧注「必须 192」实测作废）。"
               "128 会多吃 64 MiB，把 Coder390 86,016 的 63.5 MiB slack 吃光 → FATAL。"
               "桌面显存紧时降 32；off 完全禁用（decode 有损，最后手段）。",
-    "arith":  "【口径 2026-11-07 实测；现役 A03182D0 起服使用中】KV 预算算术（--wddm-budget-arithmetic-only）。off=按权重加载后的 free 算（旧件行为）；on=按 total−权重−512MiB 算，纸面预算约 4217 MiB，可把池推到 100K~124K。⚠ F814B07A 等旧件不认识该旗标；纸面预算高于真实供给，超卖部分靠 WDDM 吸收，126,976 时全卡仅剩 14 MiB 余量、cudaMemGetInfo free 已为 0，属刀尖档。",
+    "arith":  "【口径 2026-11-07 实测；现役 5C976DFB 起服使用中】KV 预算算术（--wddm-budget-arithmetic-only）。off=按权重加载后的 free 算（旧件行为）；on=按 total−权重−512MiB 算，纸面预算约 4217 MiB，可把池推到 100K~124K。⚠ F814B07A 等旧件不认识该旗标；纸面预算高于真实供给，超卖部分靠 WDDM 吸收，126,976 时全卡仅剩 14 MiB 余量、cudaMemGetInfo free 已为 0，属刀尖档。",
     "hostkv": "Host 侧 KV 预算（MiB，--host-kv-mib）。官方默认 16384。",
     "prefill":"文本 prefill 分块（--prefill-chunk，128 的倍数）。官方默认 1024；本启动器默认 512（与 115.2k 生产池同口径；122,880 池下 1024 会超预算 329 MB）。",
     "think":  "思考模式。本启动器默认 high（EfficientThink 必开）；none 仅作 A/B 对照（关思考不省显存，只少生成 token）。启用思考后注意 §4.2 的“思考完空正文”已知问题。",
@@ -1057,7 +1060,7 @@ PRESET_PROFILES = {
     ),
     "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）": dict(
         DEFAULTS, model="swift", kv="rk8v4", kvcap="115.2k", graph="64",
-        kvwindow="120k", retrieve="122880",
+        kvwindow="120k", retrieve="34.5k",   # 2026-12-11 转正：预设②组合也走 34,560（540 页）
         vision="overlay", spec="k3", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
@@ -1202,7 +1205,7 @@ def validate(combo, exe=None):
     """返回告警列表（空 = 无告警）。"""
     exe = exe or ENGINE_SELF     # 2026-10-10: 与"下拉只留自编现役"一致（原为官方件）
     warns = []
-    # 2026-12-09：在役件 = engine\self-built-20261008\ninfer-serve.exe（A03182D0，支持 arith 与 C7 懒打分）。
+    # 2026-12-11：在役件 = engine\self-built-20261008\ninfer-serve.exe（5C976DFB，支持 arith 与 C7 懒打分）。
     # 旧注释「ENGINE_SELF 已转正为 build-1208b 496D6070」为 2026-11 口径，已随换代作废。
     _pool_now = kv_pool_tokens_of(combo)
     # 2026-11-08：graph 额度与池容量的相容性。实测所有上限都在 graph64 下取得，
@@ -1995,7 +1998,7 @@ class LauncherApp:
                                       font=("Microsoft YaHei UI", 9))
         self.engine_cb.pack(side="left", padx=(4, 0), fill="x", expand=True)
         self.engine_cb.bind("<<ComboboxSelected>>", self._on_engine_select)
-        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=A03182D0（2026-12-09，probe-drop 门控 + arena 日志）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
+        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=5C976DFB（2026-12-11，步长/rows 修复 + 分段打点）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
 
         # ---- 主体：左参数 / 右预览 ----
         body = tk.Frame(main, bg=self.bg)

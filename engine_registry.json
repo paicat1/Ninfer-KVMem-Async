@@ -1,28 +1,59 @@
 [
   {
-    "label": "★★★现役 · A03182D0（20261209 · probe-drop 门控 + arena 日志）",
+    "label": "★★★现役 · 9F21AE87（20261212 · req#160 scatter 500 根因修复）",
     "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
     "tags": [
       "现役",
-      "A03182D0",
-      "probe-drop门控",
-      "arena日志"
+      "9F21AE87",
+      "req160修复",
+      "overlay-staging外提"
     ],
-    "note": "2026-12-09 19:15 部署至现役位。sha16 A03182D04738CF44，691,492,352 B；base_commit 4a41ac5，context.cpp 快照 613a4313c3dc8de8（#61 C 段：probe-drop 打印门控，未设 NINFER_PROBE_DROP_LOG 时打印行为与旧件一致，同源对照 C-SB-g1 差 ≤0.4ms/轮；arena 4a41ac5 决策日志默认静默）。#63 已登记治理基线在役件；#67-R2 两臂采集使用本件。换代链：5CB1340D（11-27 B 计划）→ 108016D2（12-06 500 修复）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15 起）。",
+    "note": "2026-12-12 11:24 部署至现役位。sha16 9F21AE87158F7B53，691,359,232 B；含 req#160 根因修复（workspace.h overlay 分配门外提 + text.cpp staging 外提，MTP overlay chunk 边界 off-by-one）。验证：CODE 侧冒烟×2+B1 负对照 207K/23 图 200；TELE 侧暴死会话原条件重放 req#12（312 msgs/media 23/200K，cache 6.2% shared prefix）3m3.0s done，续跑至 prompt 208,076，全程 scatter-shape=0/500=0/WARN=0；交叉审核双侧收敛（构建史 §280）。ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）。旧件 5C976DFB 已封存 engine\\lineage\\ninfer-serve-5C976DFB-pre9F21AE87-20261212.exe。换代链：…→ 5C976DFB（12-11 20:05）→ 9F21AE87（12-12 11:24 起）。",
     "status": "生产",
-    "added": "2026-12-09",
+    "added": "2026-12-12",
     "replaced_by": "",
     "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"
   },
   {
+    "label": "已归档 · 5C976DFB（20261211 · 步长/rows 修复 + 分段打点 · 换 9F21AE87 前现役）",
+    "path": "J:\\ninfer-kvmem\\engine\\lineage\\ninfer-serve-5C976DFB-pre9F21AE87-20261212.exe",
+    "tags": [
+      "归档",
+      "5C976DFB",
+      "步长64",
+      "rows修复",
+      "分段打点"
+    ],
+    "note": "2026-12-11 20:05 至 2026-12-12 11:24 现役。sha16 5C976DFBBDB7E8E1，691,231,744 B；2026-12-12 换 9F21AE87 时按资产规则封存至 lineage 并可回滚。",
+    "status": "已归档",
+    "added": "2026-12-11",
+    "replaced_by": "9F21AE87",
+    "preset": ""
+  },
+  {
+    "label": "已归档 · A03182D0（20261209 · 换 5C976DFB 前现役）",
+    "path": "J:\\ninfer-kvmem\\engine\\lineage\\ninfer-serve-A03182D0-pre5C976DFB-20261211.exe",
+    "tags": [
+      "归档",
+      "A03182D0",
+      "probe-drop门控",
+      "arena日志"
+    ],
+    "note": "2026-12-09 19:15 至 2026-12-11 20:05 现役。sha16 A03182D04738CF44，691,492,352 B；2026-12-11 换 5C976DFB 时按资产规则封存至 lineage 并可回滚。",
+    "status": "已归档",
+    "added": "2026-12-09",
+    "replaced_by": "5C976DFB",
+    "preset": ""
+  },
+  {
     "label": "已归档 · 2026-11-23 现役（8E437B71 · 已被 B 计划件取代）",
-    "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
+    "path": "",
     "tags": [
       "归档",
       "8E437B71",
       "刀6旋钮件"
     ],
-    "note": "2026-11-23 22:07:12 编，sha16 8E437B712AC06CDF，1,334,855,680 B；含 PERIOD 旋钮（刀6）。2026-11-27 被 B 计划件取代；保留作回滚锚与对照件（PERIOD=1/8 两组历史数据均由它产出）。",
+    "note": "2026-11-23 22:07:12 编，sha16 8E437B712AC06CDF，1,334,855,680 B；含 PERIOD 旋钮（刀6）。2026-11-27 被 B 计划件取代；保留作回滚锚与对照件（PERIOD=1/8 两组历史数据均由它产出）。  ［2026-12-11 校正：path 置空——原指向现役位，换 5C976DFB 后若保留会「选中归档项却跑现役件」。］",
     "status": "已归档",
     "added": "2026-11-23",
     "replaced_by": "",
@@ -30,14 +61,14 @@
   },
   {
     "label": "候选 · pair A（8A8E7FFE · 同配方另一次构建）",
-    "path": "J:\\ninfer-kvmem\\build-out\\build-1208a.rel1_20261127_091957\\apps\\ninfer-serve.exe",
+    "path": "",
     "tags": [
       "候选",
       "B计划",
       "8A8E7FFE",
       "pair-A"
     ],
-    "note": "2026-11-27 BUILD-EXIT=0 09:19，ARCH-GATE OK；sha16 8A8E7FFE1BAB3C05，691,140,096 B。与现役件同配方（lineinfo OFF + Brepro）的另一次干净构建，属 B 计划 pair A；两树保留不删不改（build-1208a.rel1_20261127_091957）。",
+    "note": "2026-11-27 BUILD-EXIT=0 09:19，ARCH-GATE OK；sha16 8A8E7FFE1BAB3C05，691,140,096 B。与现役件同配方（lineinfo OFF + Brepro）的另一次干净构建，属 B 计划 pair A。［2026-12-11 校正：path 置空——原 build-out\\build-1208a.rel1_20261127_091957 构建树已不存在，选中会显示『件已不存在』；保留条目作谱系记录。］",
     "status": "候选",
     "added": "2026-11-27",
     "replaced_by": "",
@@ -45,14 +76,14 @@
   },
   {
     "label": "已归档 · 诊断配方退役（6C55E37E · 含 SCORE_DUMP 插桩）",
-    "path": "J:\\ninfer-kvmem\\build-out\\build-1208a.stale_20261127_090357\\apps\\ninfer-serve.exe",
+    "path": "",
     "tags": [
       "归档",
       "6C55E37E",
       "诊断件",
       "插桩"
     ],
-    "note": "2026-11-27 02:22 编，sha16 6C55E37E5E85CB87，1,334,277,632 B；配方含 -lineinfo（诊断用）与 SCORE_DUMP / pref / rest 落盘插桩。产出 p2/pref 判据数据后退役，保留仅供复现诊断。",
+    "note": "2026-11-27 02:22 编，sha16 6C55E37E5E85CB87，1,334,277,632 B；配方含 -lineinfo（诊断用）与 SCORE_DUMP / pref / rest 落盘插桩。产出 p2/pref 判据数据后退役。［2026-12-11 校正：path 置空——原 build-out\\build-1208a.stale_20261127_090357 构建树已不存在，选中会显示『件已不存在』；保留条目作谱系记录。］",
     "status": "已归档",
     "added": "2026-11-27",
     "replaced_by": "5CB1340D",

@@ -1,5 +1,5 @@
 {
-  "_note": "起服契约（唯一参照）。任何起服必须与本表逐项一致；任何不同项必须给 -DiffReason，否则 start_guard 拒绝起服。改本表 = 改契约，须用户批准。2026-12-10 用户批「改」：参数段由 11-27 出厂档（122,880/1,920/120,000）同步为路线2 生产档 ②（115,200/1,800/122,880，overpool 230,400，锚旗标入表）；exe 字段等已订正项不动。2026-12-11 用户批「RETRIEVE 转正」：122,880→34,560（540 页/轮），依据五臂召回（N1 540/1,920 均答对、0 档失败）与 rows 三点对照（0→0.104/540→2.127/1,920→8.479 ms/轮）。2026-12-11 用户批「TEE 转 slim」：SERVE_TEE_LOG_MODE full→slim，对齐默认分级采样规则；full 保留为显式 opt-in（-Env 或 --log-level debug 自动切）。",
+  "_note": "起服契约（唯一参照）。任何起服必须与本表逐项一致；任何不同项必须给 -DiffReason，否则 start_guard 拒绝起服。改本表 = 改契约，须用户批准。2026-12-10 用户批「改」：参数段由 11-27 出厂档（122,880/1,920/120,000）同步为路线2 生产档 ②（115,200/1,800/122,880，overpool 230,400，锚旗标入表）；exe 字段等已订正项不动。2026-12-11 用户批「RETRIEVE 转正」：122,880→34,560（540 页/轮），依据五臂召回（N1 540/1,920 均答对、0 档失败）与 rows 三点对照（0→0.104/540→2.127/1,920→8.479 ms/轮）。2026-12-11 用户批「TEE 转 slim」：SERVE_TEE_LOG_MODE full→slim，对齐默认分级采样规则；full 保留为显式 opt-in（-Env 或 --log-level debug 自动切）。2026-12-11 用户批「默认关锚」：移除 --auto-long-anchors 与仅开锚时有意义的 spacing/max-long-anchors 两项；锚改为 opt-in（GUI 或 -Extra），与全部验证口径一致。",
   "_updated": "2026-12-11",
   "_source": "对齐 ninfer_launcher.py DEFAULTS/PRESET ②（2026-12-11，115.2k 池 + 34,560 检索）与 L3/csd224 实跑 CMD/ENV；旧 18:19/18:29 为 2026-11 口径",
   "env": {
@@ -42,16 +42,13 @@
     "--presence-penalty": "0",
     "--temperature": "0.7",
     "--top-p": "0.9",
-    "--top-k": "20",
-    "--long-anchor-spacing": "65536",
-    "--max-long-anchors-per-continuation": "4"
+    "--top-k": "20"
   },
   "flags": [
     "--vision",
     "--wddm-budget-arithmetic-only",
-    "--recover-invariant-failures",
-    "--auto-long-anchors"
+    "--recover-invariant-failures"
   ],
   "exe": "engine\\self-built-20261008\\ninfer-serve.exe",
-  "_exe_note": "2026-12-01 用户批准：主力构建目录 1208a->1208b（旧目录 DLL 被在役引擎锁定，header_guard 无法清目录）。2026-12-09 #67-R2 用户批准：exe 字段由错拼 infer-serve.exe 订正为 ninfer-serve.exe（同目录真实件实证存在；该错拼已登记 T#0099）。2026-12-10 执行单 #69-R：exe 指向由 build-1208b（108016D2，12-06 旧件）改为现役位 engine\\self-built-20261008\\ninfer-serve.exe（A03182D0，691,492,352 B；224K 十二码 12/12 实测件，csd224 234.5s）。"
+  "_exe_note": "2026-12-01 用户批准：主力构建目录 1208a->1208b（旧目录 DLL 被在役引擎锁定，header_guard 无法清目录）。2026-12-09 #67-R2 用户批准：exe 字段由错拼 infer-serve.exe 订正为 ninfer-serve.exe（同目录真实件实证存在；该错拼已登记 T#0099）。2026-12-10 执行单 #69-R：exe 指向由 build-1208b（108016D2，12-06 旧件）改为现役位 engine\\self-built-20261008\\ninfer-serve.exe。2026-12-11 换代：现役件由 A03182D0（691,492,352 B）换为 5C976DFB（691,231,744 B；步长 64 + rows 三点对照 + 分段打点），旧件封存 engine\\lineage\\ninfer-serve-A03182D0-pre5C976DFB-20261211.exe。"
 }

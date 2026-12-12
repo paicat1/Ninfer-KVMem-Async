@@ -9297,3 +9297,81 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 - reqlog：`work\data\reqlog_serve_8094_20261211_141814.jsonl`（臂 5，3 done）、`..._142755.jsonl`（臂 5n，4 done，含 N7 重发）。
 - 判读：`work\data\TELE报告\20261211-臂5加针验证判读底稿_TELE.md`；`work\data\CODE报告\20261211-推送与两修回执_CODE.md`。
 - 基线：`_safety_backups\governance_baseline_20261101_post\MANIFEST.json`（30,834 B，锚 `A95B26F875D9DDA2`）；`_safety_backups\GATE_LOG.txt`。
+
+## §277 在役件转正：A03182D0 → 5C976DFB（2026-12-11 20:0x）
+
+**数字**
+
+- 旧在役：`engine\self-built-20261008\ninfer-serve.exe`，sha16 `A03182D0…`，691,492,352 B，build `engine-rc1-7e14453-35-g4a41ac5-dirty`。
+- 新在役：同路径，sha16 `5C976DFB…`，691,231,744 B，build `engine-rc1-7e14453-38-gd87a2b3-dirty`。
+- 封存：`engine\lineage\ninfer-serve-A03182D0-pre5C976DFB-20261211.exe`（659.5 MB，sha `A03182D0…`），MANIFEST 行已写。
+- 门：`gates_arch_product.ps1` → `ELF=384 sm_120a=384 sm_86=0 ptx=0 OK`；`deploy_dlls.ps1` → `files=16 OK`（16 件 DLL 与 build-out 同名同 sha，0 差异，只换 exe）。
+- 起服：`engine_ctl` 契约口径 → READY；CMD 中 `anchor` 0 次；`ENV: NINFER_KV_RETRIEVE=34560`；capacity 115,200 / 1,800 页；停服后 VRAM 67 MiB、port 0。
+
+**阶段/原因**
+
+- 部署按资产规则：先 `engine_assets.ps1 adopt` 把旧件封存并写 MANIFEST，再覆盖现役位；回滚=lineage 拷回。
+- 两次 adopt 假失败是我把 `ninfer-serve.exe` 打成 `infer-serve.exe`（T#0099 同类错拼），改正后一次成功；不是文件抖动。
+
+**解决了什么**
+
+- 启动器/engine_ctl 默认指向的现役位换成本轮验证过的件（rows 步长修复、召回负对照所用件），"启动器启动即验证配置"在件层面成立。
+
+**新发现**
+
+- 资产审计仍有两条既有项：test-run 3 件（规则 ≤1）；现役位新件尚未入 lineage（正常，退役时再封存）。
+
+**证据**
+
+- 日志：`logs\test_live_5C976DFB_deploy.log`（build、CMD、ENV、capacity）。
+- MANIFEST：`engine\lineage\MANIFEST.md` 末行；文件 sha 见上。
+
+## §278 lineage 台账平账（2026-12-11 20:1x）
+
+**数字**
+
+- 审计：正文表 27 个 `.exe` 名 vs 磁盘 11 件；18 条引用的文件已不在（历史清理/未保留），另 2 件（`ninfer-serve-20261128-fix123D-7E1618F8.exe`、新封存的 `A03182D0-pre5C976DFB-20261211`）未登记正文。
+- 处理：18 条正文行原样移入「附录 B：已无实体件的封存记录」，2 件补登正文「2026-12 封存」表；历史一行未删。
+- 结果：`engine_assets.ps1 gate` → `lineage 11 件 == MANIFEST 11 行 -- OK`；`gates.ps1` exit 0；MANIFEST diff +32/−18。
+
+**证据**
+
+- 备份：`safety_backups\MANIFEST_20261211_201503_asset-ledger-audit-20261211.md`。
+- 文件：`engine\lineage\MANIFEST.md`（附录 A 保留全量 sha 底账；新记录的缺失件在附录 B）。
+
+## §279 scatter/admission/demote 诊断件（2026-12-11 23:3x）
+
+**数字**
+
+- 诊断件 `36A2EDA6CE407023`（691,233,792 B，`build-out\build-1208a\apps\ninfer-serve.exe`）：`BUILD-EXIT=0` / `ARCH-GATE: OK`；build-out 原地，不归档不转正，现役 `5C976DFB` 未动。
+- 改动面 8 个 .cpp（+62/−2），未动头文件：`scatter.cpp` 抛前打印 src/indices/dst 三维 + 5 个调用点标签；`hybrid_program.cpp` admission 与 hybrid-stage 打印 matched/first_mismatch；`context.cpp` demote 打印池 avail/alloc/usable 前后。
+- 起服：`engine_ctl -Action start -NoInstall`，pid 39604，READY，`/v1/models` 200；契约 env 16 项一致（`NINFER_DEMOTE_PROFILE` 置空=unset，引擎语义同）。
+- 现场保全：`logs\serve_20261211_210855.log` → `work\data\20261211\暴死1_serve_20261211_210855.log`（SHA256 `2813E527…`，431,170 B）。
+- 顺带修：`scripts\start_guard.ps1` 无 BOM 导致 PS 5.1 解析失败，补 BOM（文本零改动）。
+
+**证据**
+
+- `docs\01-构建与发布\BUILD_LEDGER.jsonl` 末两条（F1357C9B / 36A2EDA6，status=candidate）。
+- `logs\test_scatter_diag2_20261211.log`（build tag、CMD、ENV、READY）。
+
+## §280 req#160 根因定罪、修复与验证闭环（2026-12-12 07:0x-11:2x）
+
+**根因定罪**：A 路暴死会话原条件复现（req#13：310 messages/media 23/~207K/private endpoint）命中 scatter-shape：`site=visual_scatter.cpp:37 shifted-visual src=[1,1,1,1] idx=[1,1,1,1] dst=[5120,336,1,1]` —— src 为未分配壳张量（ne=1,1,1,1）。机理：MTP overlay 视觉预填 chunk 边界 off-by-one——chunk 恰好结束于图像首 patch token（chunk 内零视觉 token，count==0）时，`workspace.h` 旧分配门（`scatter_tokens != 0` 内）从未分配 `visual_embeddings`，而 MTP shifted overlap 窗口仍命名图像首列 → 壳张量进 ops::scatter 形状抛错 → 500。B 组负对照（B1/B5：207K/23 图直发）不崩——变量收窄至 private endpoint 会话路径/真实 DSH 消息断裂/长会话累积状态三盲区（CODE r5 归因报告）。
+
+**修复（2 文件，CODE 实施，TELE 九环审核+修订 2 项）**：`workspace.h` overlay 分配门外提（count==0 → 1 列，+7/−4）；`text.cpp` staging memcpy 外提出 `!local_scatter_indices.empty()` 门 + if/else 收敛三元（+30/−23，含既有诊断打印行）。备份：`safety_backups\workspace_…req160_scatter_fix.h`（184c6056）+ `text_…`（5efe624e）。
+
+**编译与门**：`build\s6_1208a.bat` 全量冷编 1089/1089、BUILD-EXIT=0（10:25:19，~22 min）；ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）。三坑实证：起服状态编译被 DLL 锁打回（engine_ctl stop 后过）→ 规则强化"起服状态一律不可编译"；topology 门共享日志相撞 → 独立 `build_engine_fix_20261212.log`；后台任务 cwd 重置 → 绝对路径。
+
+**验证（双侧独立，交叉审核收敛）**：
+- CODE 侧：多模态短冒烟 844 tok/1.3s + 纯文本 441ms + B1 负对照 209,882 tok/23 图 3m1s —— 全 200，reqlog 3/3/0。
+- TELE 侧决定性判据（暴死会话原条件重放）：req#12 **312 messages/media 23/prompt 200,408/cache 6.2% shared prefix**（原款口径）3m3.0s **done**；续跑 req#13-16 prompt 至 208,076 **完整穿越原爆点 207,078**；全程 scatter-shape=0 / HTTP 500=0 / PI_AI_ERROR=0 / WARN=0（`logs\test_scatter-fix-20261212.log` req#12-21 逐行）。
+- DSH 界面活证据：重放后 DSH 正常理解上下文并执行任务（识别注入的实验文档、继续江南园林主线、添加粒子系统/日光变化/草丛摇曳），用户确认渲染作品无渲染瑕疵（modlens-screenshots 2026-12-12T03-18-11-391Z）。
+- CODE 交叉审核回执：日志逐行亲读一致 + 代码路径证据链（契约 --vision-residency overlay → overlay_staging=true → 修复后 staging 块）+ 机制闭证（修复后代码层不存在未分配张量路径）+ 盲区声明（无 staging-hit 计数，命中性直接证据缺，判定由证据链支撑）。
+
+**转正（9F21AE87）**：`engine\self-built-20261008\ninfer-serve.exe` ← build-out\build-1208a\apps（sha16 9F21AE87158F7B53，691,359,232 B）；旧件 5C976DFB 封存 `engine\lineage\ninfer-serve-5C976DFB-pre9F21AE87-20261212.exe`（双 sha 验证）；launcher 换代链+registry 现役/归档项更新（T-BACKUP b5e67e26/53035711）。
+
+**证据**：`logs\test_scatter-fix-20261212.log`（req#12-21 全行）；`work\data\reqlog_serve_8094_20261212_102654.jsonl`；`work\data\20261212\req160根因定罪与修复方案_20261212.md`；`work\data\TELE报告\修复验证判读_交叉审核请求_20261212_TELE.md`；`work\data\CODE报告\20261212-req160修复实施与验证回执_CODE.md` + `20261212-修复验证交叉审核回执_CODE.md`；safety_backups 转正双备份。
+
+**教训（本轮实测，候选入技能）**：①同目录同题材两会话近名（"三维微缩"/"微缩三维"）致会话身份混淆、重放误发正常会话——会话身份判据必须用转录实质特征（误发文本/失败标记），面板统计与位置均不可靠（DSH 侧边栏按活跃动态排序）；②multiedit 声称原子性实测部分应用（首条生效即中断）；③SKILL.md 写回 utf-8-sig 引入 BOM 破坏验证器（SKILL.md 须无 BOM）；④backup_file.py 备份落位 `safety_backups\`（无下划线）以实测为准；⑤DSH 端压缩丢媒体（req#16→17：23→11 图，320→112 messages）——压缩丢图现象入观察账；⑥req#12 done 即宣布 PASS 过早——工具循环+界面全貌核完才可下结论。
+
+**待续**：commit/push 等桌面 BAT 令牌（主仓 11 M 文件+engine-src 9 文件本地 commit，upstream push 已禁用）；staging-hit 计数打印（盲区补证）是否做待裁；CODE 越权实施定性处置待用户令。

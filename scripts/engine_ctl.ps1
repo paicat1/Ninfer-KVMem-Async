@@ -404,7 +404,7 @@ $env:SERVE_TEE_LOG_MODE = 'slim'
 
 # 2026-11-29 补（与启动器 KV_ENV 对齐）：懒打分三件套，缺一即退回旧版慢路径。
 #   启动器 KV_ENV 有 NINFER_TERNARY_KVMEM_SCORE_BUDGET / NINFER_C7_LAZY_SCORE，
-#   并按池动态下发 NINFER_C7_LAZY_POOL_BLOCKS（ninfer_launcher.py:1687）；本脚本此前一个都没设，
+#   并按池动态下发 NINFER_C7_LAZY_POOL_BLOCKS（ninfer_launcher.py:1689 env_for_launch）；本脚本此前一个都没设，
 #   实测后果：122,880 池、151K 上下文时预填只有 76-154 tok/s（引擎对缺配 fail-closed，
 #   kvmem_score.h:231），而启动器起服的同参数能到 1.5K-2.3K tok/s。
 $env:NINFER_TERNARY_KVMEM_SCORE_BUDGET = '131072'
@@ -506,8 +506,9 @@ $cliArgs = @(
 
     '--presence-penalty', '0', '--temperature', '0.7', '--top-p', '0.9', '--top-k', '20',
 
-    '--recover-invariant-failures', '--wddm-budget-arithmetic-only', '--auto-long-anchors',
-    '--long-anchor-spacing', '65536', '--max-long-anchors-per-continuation', '4',
+    # 2026-12-11 用户裁决：默认关锚（与全部验证口径一致）；需要时用 -Extra 显式传
+    #   --auto-long-anchors --long-anchor-spacing N --max-long-anchors-per-continuation 4。
+    '--recover-invariant-failures', '--wddm-budget-arithmetic-only',
     '--max-private-continuations', [string]$PrivateContinuations
 
 )

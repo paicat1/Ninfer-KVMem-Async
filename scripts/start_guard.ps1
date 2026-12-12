@@ -1,4 +1,4 @@
-# start_guard.ps1 -- 起服门（2026-11-29 用户令：每次起服必须对照契约并报告差异）
+﻿# start_guard.ps1 -- 起服门（2026-11-29 用户令：每次起服必须对照契约并报告差异）
 #
 # 规矩（用户原话）：
 #   - 每次起服挤在一个专门地方（唯一契约表 evidence\starts\start_contract.json + 台账 start_ledger.jsonl）

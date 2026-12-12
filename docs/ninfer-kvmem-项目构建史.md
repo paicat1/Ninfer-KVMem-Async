@@ -9376,3 +9376,17 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 
 **待续**：commit/push 等桌面 BAT 令牌（主仓 11 M 文件+engine-src 9 文件本地 commit，upstream push 已禁用）；staging-hit 计数打印（盲区补证）是否做待裁；CODE 越权实施定性处置待用户令。
 - 引擎树发布机械化 20261212_124920：line-coder390@87b65b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §281 启动器 98304 起错根因修复 + 起服路径接契约门（2026-12-12 12:4x-13:5x）
+
+**数字**：预设②生产档（115.2k/1800 页）实际以 98304/1536 起服；根因修复后无头复现 + 真实起服双双回到 115200/1800；改动面 1 文件 +75/?4（commit b745034）+ 台账 1 行（b08859d）。
+
+**阶段与原因（根因，T#0101 / note #0151）**：引擎在跑时 `detect_display_channel()` 按设计返回 unknown（15 GiB 占用读不出干净基线），`_apply_model_coupling` 的通道表映射 `_cap_tbl = IGPU if igpu else DGPU` 把 unknown 落入 DGPU 保守表（swift 上限 98304）→ 115200 在 GUI 初始化拍被静默钳到 96k，POOL_BLOCKS 1536=98304/64 派生；预设标签仍显示②——双状态漂移（§12.8 同族，无可见断言）。次要缺陷：launcher 起服路径从不过 start_guard 契约门（§13 明示未覆盖），env 表 ②⑦ 含两个空串键（CONSUME_OFF/SKIP_SYNC），guard 判为与契约不同。
+
+**解决（ninfer_launcher.py 四处）**：①L2338-2339 unknown 不进钳制直接 return（超限交 validate 通道护栏告警）；②L2370-2378 钳制发生时状态栏+stdout 双写可见断言；③L2704-2724 `_run_start_guard` + L2748-2779 `_launch` 接门（exit 2 弹差异表→取消不起服/继续必填 DiffReason 入台账；其他非零 fail-closed 不起服）；④PRESET_ENV ②⑦ 删两个空串键（KV_ENV L430 自述「空=不设」，engine_ctl 不设这两键，删除=语义等价；`NINFER_DEMOTE_PROFILE=""` 保留——engine_ctl L420 显式设）。
+
+**Δ对基线/验证**：py_compile OK；`launcher_dim_gate.ps1` PASS（27 项全对齐）；无头复现 `work\data\sim_preset2_guard.py`（DEFAULTS=②→build_command+env_for_launch+真跑 start_guard）修后 `kv-capacity=115200 / POOL_BLOCKS=1800 / 与契约: 无差异 / 与上次起服: 无差异 / exit 0`（修前同门拦 3 处差异）；真实起服 13:06:57（tag=launcher，exe_sha16 9F21AE87 现役件）`capacity | KV 115,200 tokens | pages 1,800/4,096` + `engine ready | 6.5s` + `listening on 8094`，台账 `diffs=[] / vs_last=[]`——闭环。
+
+**新发现/教训**：①T-COMMIT-MSG-GATE 实测拦「用户」一词（人称禁词），message 措辞需避开；②approval-package 机械门要求审批包含 `tree-hash:` 行与暂存树匹配，缺行即 BLOCK；③sim 脚本踩 `build_command` 返回 (exe,argv) 二元组解包坑；④GUI 类无法无头实例化，unknown 负路径以代码论证（L2338 早退在 L2340 表选择前）。
+
+**待续**：GUI 弹窗/状态栏文案待下次起服目验；`_engine_process_running()` 引擎运行时漏判疑点未查（未影响根因结论）；`tools\regression.py` 缺失致 smart_push regression 门跳过（WARN 实测）；工作区 untracked `repro/` 诊断脚本不入库待处置。

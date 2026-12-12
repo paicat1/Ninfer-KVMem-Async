@@ -1998,7 +1998,7 @@ class LauncherApp:
                                       font=("Microsoft YaHei UI", 9))
         self.engine_cb.pack(side="left", padx=(4, 0), fill="x", expand=True)
         self.engine_cb.bind("<<ComboboxSelected>>", self._on_engine_select)
-        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=5C976DFB（2026-12-11，步长/rows 修复 + 分段打点）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
+        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=9F21AE87（2026-12-12，req#160 scatter 500 根因修复）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
 
         # ---- 主体：左参数 / 右预览 ----
         body = tk.Frame(main, bg=self.bg)

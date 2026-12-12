@@ -9389,4 +9389,4 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 
 **新发现/教训**：①T-COMMIT-MSG-GATE 实测拦「用户」一词（人称禁词），message 措辞需避开；②approval-package 机械门要求审批包含 `tree-hash:` 行与暂存树匹配，缺行即 BLOCK；③sim 脚本踩 `build_command` 返回 (exe,argv) 二元组解包坑；④GUI 类无法无头实例化，unknown 负路径以代码论证（L2338 早退在 L2340 表选择前）。
 
-**待续**：GUI 弹窗/状态栏文案待下次起服目验；`_engine_process_running()` 引擎运行时漏判疑点未查（未影响根因结论）；`tools\regression.py` 缺失致 smart_push regression 门跳过（WARN 实测）；工作区 untracked `repro/` 诊断脚本不入库待处置。
+**待续（2026-12-12 14:2x 挂账处置销账更新）**：①GUI 弹窗/状态栏文案——happy path 已机器闭环（台账 tag=launcher `diffs=[]`），仅差异/钳制罕见路径的弹窗与警告文案待真机触发目验（保留待续）；②漏判疑点**销账**：引擎在跑时实测 `_engine_process_running=True / detect=unknown / resolve=unknown`——与设计一致，unknown=设计值非漏判（此前 12:4x 测得 igpu 是引擎刚停时取的样）；③`tools\regression.py` 缺失**销账**：`smart_push.ps1:895` 自述「Absent in this repo -> WARN + skip (placeholder kept for future gates)」——设计内占位钩子，WARN=预期路径；git 全历史查无此文件=从未落地而非丢失，未来要上 regression 门时再实现；④`repro/` 待处置**销账**：`.git/info/exclude:83` `repro/*.bundle` 已排除新 bundle（发布 bundle 本地留存不入库），旧 4 bundle + MANIFEST.txt 已跟踪，`git status` 干净——前记「untracked 待处置」为误记。

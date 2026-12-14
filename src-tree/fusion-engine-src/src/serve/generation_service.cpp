@@ -1,4 +1,5 @@
 #include "serve/generation_service.h"
+#include "ops/kvmem/ring_context_stats.h"
 
 #include "product/media_acquire/acquire.h"
 #include "serve/console_log.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
@@ -333,16 +335,42 @@ void GenerationService::warn_on_prompt_over_pool(std::uint32_t prompt_count) con
         state.last_emit  = now;
     }
 
+    // 警告文案 v2——准入可算的预测值 + 可见子集说明；30s 节流保留。
+    const std::uint32_t sink_pages = [&pool] {
+        const char* e = std::getenv("NINFER_KV_SINK");
+        const long t = e != nullptr ? std::strtol(e, nullptr, 10) : 256L;
+        return t > 0 ? static_cast<std::uint32_t>(t) / (pool.page_tokens ? pool.page_tokens : 64U) : 0U;
+    }();
+    const std::uint32_t k_pages = pages > pool.pool_pages
+                                      ? static_cast<std::uint32_t>(pages - pool.pool_pages)
+                                      : 0U;
+    const std::uint32_t budget_pages = [&pool] {
+        const char* r = std::getenv("NINFER_KV_RETRIEVE");
+        const char* s = std::getenv("NINFER_KV_RETRIEVE_SHARE");
+        const long rt = r != nullptr ? std::strtol(r, nullptr, 10) : 0L;
+        const long sh = s != nullptr ? std::strtol(s, nullptr, 10) : 50L;
+        const std::uint32_t rp = rt > 0
+                                     ? static_cast<std::uint32_t>(rt) / (pool.page_tokens ? pool.page_tokens : 64U)
+                                     : 0U;
+        const std::uint32_t sp = static_cast<std::uint32_t>(pool.pool_pages * (sh > 0 ? sh : 50) / 100);
+        return rp < sp ? rp : sp;
+    }();
     std::string message =
         "prompt exceeds the resident Device KV pool: prompt " + std::to_string(prompt_count) +
         " tokens (" + std::to_string(pages) + " pages) > pool " + std::to_string(pool.pool_tokens) +
-        " tokens (" + std::to_string(pool.pool_pages) +
-        " pages). Part of the prompt is therefore not resident, and the MIDDLE of such a prompt "
-        "has been measured to go missing with no error line, HTTP 200 and a plausible wrong "
-        "answer; the root cause is not localized. Treat every answer to this request as "
-        "unverified against its context, and raise --kv-capacity to at least the prompt's token "
-        "count (measured: prompt >= pool is the condition that reproduces it) before reading a "
-        "result.";
+        " tokens (" + std::to_string(pool.pool_pages) + " pages).\n"
+        "This request's attention will omit approximately " + std::to_string(k_pages) +
+        " pages of the prompt, where K = P - Q\n"
+        "(P = prompt pages, Q = pool pages; over-estimate: the ring's retrieval selection may cover "
+        "a different subset than the middle).\n"
+        "What remains visible: the first " + std::to_string(sink_pages) +
+        " attention-sink pages + up to " + std::to_string(budget_pages) +
+        " retrieval-selected pages + the current chunk frontier. The rest is masked out of "
+        "attention BY DESIGN, not corrupted.\n"
+        "Treat every answer to this request as unverified against its context. Raise --kv-capacity "
+        "to at least " + std::to_string(prompt_count) +
+        " tokens, or compress the context before retrying - repeating the same request unchanged "
+        "reproduces the same truncation.";
     if (suppressed != 0) {
         message += " [" + std::to_string(suppressed) +
                    " more over-pool request(s) since the previous line]";
@@ -569,6 +597,8 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& incomin
             prepared.thinking_budget.reset();
         }
         prepared.prompt_tokens = static_cast<int>(prompt.summary().prompt_tokens);
+        // 2026-12-14：请求级 ring 统计从本请求重新累计（C=1 单例约束见 ring_context_stats.h）。
+        ninfer::ring_stats::state().reset();
         // Two-state accounting for request_log: capture the pool size on the same cold path that
         // already reads pool_snapshot() for the warning below. Never call pool_snapshot() from a
         // constructor (2026-10-01: silent death before the worker creates the core program).
@@ -652,6 +682,20 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     outcome.reasoning_tokens    = static_cast<int>(result.reasoning_tokens);
     outcome.thinking            = result.thinking;
     outcome.finish_reason       = result.finish_reason;
+    {
+        const auto rs = ninfer::ring_stats::state().snapshot();
+        outcome.context_span_pages       = rs.span_pages;
+        outcome.context_resident_pages   = rs.resident_pages;
+        outcome.context_hidden_max       = rs.hidden_max;
+        outcome.context_hidden_final     = rs.hidden_final;
+        outcome.context_mid_hidden_max   = rs.mid_max;
+        outcome.context_mid_hidden_final = rs.mid_final;
+        outcome.retrieve_budget_pages    = rs.budget_pages;
+        outcome.retrieve_restored_pages  = rs.restored_pages;
+        outcome.retrieve_planned_pages   = rs.planned_pages;
+        outcome.excess_restore_max_pages = rs.deficit_max_pages;
+        outcome.backend_hidden_max_diag  = rs.backend_hidden_max;
+    }
     outcome.matched_stop_string = std::move(result.matched_stop_string);
     if (result.first_token_logprobs) {
         const auto view = [this](const ninfer::TokenLogprob& entry) {

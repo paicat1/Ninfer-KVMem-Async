@@ -1,13 +1,16 @@
 #include "serve/openai_chat.h"
 
+#include "ops/kvmem/ring_context_stats.h"
 #include "serve/generation_service.h"
 #include "serve/openai_common.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -23,6 +26,22 @@ struct CompletionUsage {
     int completion_tokens = 0;
     int cached_tokens     = 0;
     int reasoning_tokens  = 0;
+    // 2026-12-14：ring 上下文统计
+    std::uint32_t context_span_pages       = 0;
+    std::uint32_t context_resident_pages   = 0;
+    std::uint32_t context_hidden_max       = 0;
+    std::uint32_t context_hidden_final     = 0;
+    std::uint32_t context_mid_hidden_max   = 0;
+    std::uint32_t context_mid_hidden_final = 0;
+    std::uint32_t context_structural_hidden = 0;
+    std::uint32_t excess_restore_max       = 0;
+    std::uint32_t excess_hidden_max        = 0;
+    std::uint32_t retrieve_budget_pages    = 0;
+    std::uint32_t retrieve_restored_pages  = 0;
+    std::uint32_t backend_hidden_max_diag  = 0;
+    std::uint32_t pool_tokens_at_admit     = 0;
+    bool instrument_mismatch               = false;
+    bool thinking_budget_exhausted         = false;
 };
 
 struct CompletionTimings {
@@ -175,21 +194,81 @@ Json tool_calls_json(const std::vector<ToolCall>& calls, bool include_index) {
 
 Json usage_json(const CompletionUsage& usage) {
     const int cached_tokens = std::clamp(usage.cached_tokens, 0, usage.prompt_tokens);
+    const std::uint32_t structural = usage.context_structural_hidden;
+    // max 口径下 verification_status 的语义 = "全程无恢复亏空"（excess_max==0），
+    //   不宣称"上下文完整"；完整性异常由 instrument_mismatch 兜底（P1-a：mismatch ⇒ unverified）。
+    // P1-a：求值在 mismatch 计算之后。
+    const bool verified = (usage.excess_restore_max == 0) && !usage.instrument_mismatch;
+    Json context{
+        {"verification_status", verified ? "verified" : "unverified"},
+        {"quality_grade", structural > 0 ? "truncated_by_capacity" : "full"},
+        {"span_pages", usage.context_span_pages},
+        {"resident_pages", usage.context_resident_pages},
+        {"hidden_max_pages", usage.context_hidden_max},
+        {"hidden_final_pages", usage.context_hidden_final},
+        {"mid_hidden_max_pages", usage.context_mid_hidden_max},
+        {"mid_hidden_final_pages", usage.context_mid_hidden_final},
+        {"structural_hidden_pages", structural},
+        {"excess_restore_max_pages", usage.excess_restore_max},
+        {"excess_hidden_max_pages", usage.excess_hidden_max},
+        {"dropped_tokens", static_cast<std::uint64_t>(usage.context_hidden_max) * 64U},
+        {"retrieve_budget_pages", usage.retrieve_budget_pages},
+        {"retrieve_restored_pages", usage.retrieve_restored_pages},
+        {"instrument_mismatch", usage.instrument_mismatch},
+        {"backend_hidden_max_pages_diag", usage.backend_hidden_max_diag},
+    };
     return Json{{"prompt_tokens", usage.prompt_tokens},
                 {"prompt_tokens_details", Json{{"cached_tokens", cached_tokens}}},
                 {"completion_tokens", usage.completion_tokens},
                 {"completion_tokens_details",
                  Json{{"reasoning_tokens", std::max(0, usage.reasoning_tokens)}}},
+                {"thinking_budget_exhausted", usage.thinking_budget_exhausted},
+                {"context", std::move(context)},
                 {"total_tokens", usage.prompt_tokens + usage.completion_tokens}};
 }
 
 CompletionUsage usage_from(const GenerationOutcome& outcome) {
-    return CompletionUsage{
+    CompletionUsage usage{
         .prompt_tokens     = outcome.prompt_tokens,
         .completion_tokens = outcome.completion_tokens,
         .cached_tokens     = static_cast<int>(outcome.metrics.prefix_cache_hit_tokens),
         .reasoning_tokens  = outcome.reasoning_tokens,
     };
+    usage.context_span_pages        = outcome.context_span_pages;
+    usage.context_resident_pages    = outcome.context_resident_pages;
+    usage.context_hidden_max        = outcome.context_hidden_max;
+    usage.context_hidden_final      = outcome.context_hidden_final;
+    usage.context_mid_hidden_max    = outcome.context_mid_hidden_max;
+    usage.context_mid_hidden_final  = outcome.context_mid_hidden_final;
+    usage.retrieve_budget_pages     = outcome.retrieve_budget_pages;
+    usage.retrieve_restored_pages   = outcome.retrieve_restored_pages;
+    usage.backend_hidden_max_diag   = outcome.backend_hidden_max_diag;
+    usage.pool_tokens_at_admit      = outcome.pool_tokens_at_admit;
+    // structural = max(0, span − (pool − sink))；pool 几何缺失时按 0 记并置 instrument_mismatch。
+    const std::uint32_t span = outcome.context_span_pages;
+    const std::uint32_t pool_pages = outcome.pool_tokens_at_admit / 64U;
+    if (pool_pages == 0U) {
+        usage.context_structural_hidden = 0;
+        usage.instrument_mismatch       = (span != 0U);
+    } else {
+        // （2026-12-14：三份运行日志实证 hidden=span−pool 精确、sink 页驻留可见）：
+        //   structural = max(0, span − pool)；不再减 sink（旧式偏差恒=sink 页数）。
+        usage.context_structural_hidden = span > pool_pages ? span - pool_pages : 0U;
+        const std::uint32_t hidden = outcome.context_hidden_max;
+        // 取历史最大亏空（max 语义）。
+        usage.excess_restore_max = outcome.excess_restore_max_pages;
+        usage.excess_hidden_max =
+            hidden > usage.context_structural_hidden ? hidden - usage.context_structural_hidden : 0U;
+        // 交叉自检（D4，钉死后 threshold=2）：hidden ≈ structural + excess_restore
+        const std::uint32_t expected = usage.context_structural_hidden + usage.excess_restore_max;
+        const std::uint32_t diff = hidden > expected ? hidden - expected : expected - hidden;
+        usage.instrument_mismatch = diff > 2U;
+    }
+    const auto& th = outcome.thinking;
+    usage.thinking_budget_exhausted =
+        th.configured_budget.has_value() && th.applied &&
+        outcome.reasoning_tokens >= static_cast<int>(*th.configured_budget);
+    return usage;
 }
 
 // A token's bytes as JSON text: an invalid or truncated UTF-8 sequence becomes U+FFFD, since a
@@ -417,12 +496,48 @@ Json OpenAIChatStream::live_timings_json() const {
     return timings_json(observation_timings(prompt_tokens_, cached_tokens_, *live_timing_));
 }
 
+std::string OpenAIChatStream::context_status_frame(bool final_flag) {
+    // 2026-12-14：流式 context_status 帧。final 帧字段由调用方补齐。
+    const auto rs = ninfer::ring_stats::state().snapshot();
+    const std::uint32_t structural_live =
+        rs.span_pages > rs.pool_pages ? rs.span_pages - rs.pool_pages : 0U;
+    Json ctx{{"span_pages", rs.span_pages},
+             {"resident_pages", rs.resident_pages},
+             {"structural_hidden_pages", structural_live},
+             {"phase", final_flag ? "final" : "live"},
+             {"hidden_max_pages", rs.hidden_max},
+             {"hidden_final_pages", rs.hidden_final},
+             {"mid_hidden_max_pages", rs.mid_max},
+             {"mid_hidden_final_pages", rs.mid_final}};
+    return "data: " + Json{{"context", ctx}, {"final", final_flag}}.dump() + "\n\n";
+}
+
+std::string OpenAIChatStream::maybe_status_prefix() {
+    // D2：5s 或 hidden 增长 >=64 页触发；首个 delta 必发（即转换点/首 token 前入队）。
+    const auto rs = ninfer::ring_stats::state().snapshot();
+    const auto now = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    const bool due = !status_sent_ || last_status_ns_ == 0 ||
+                     (now - last_status_ns_) >= 5000000000ULL;
+    const bool grow = rs.hidden_max >= last_status_hidden_ + 64U;
+    if (!(due || grow)) {
+        return {};
+    }
+    status_sent_       = true;
+    last_status_ns_    = now;
+    last_status_hidden_ = rs.hidden_max;
+    return context_status_frame(false);
+}
+
 std::string OpenAIChatStream::reasoning_delta(const std::string& text) {
     if (!started_ || finished_ || content_started_) {
         throw std::logic_error("invalid OpenAI Chat reasoning delta state");
     }
     reasoning_ += text;
-    return chunk(identity_, Json{{"reasoning_content", text}}, nullptr, include_usage_,
+    return maybe_status_prefix() +
+           chunk(identity_, Json{{"reasoning_content", text}}, nullptr, include_usage_,
                  live_timings_json());
 }
 
@@ -432,7 +547,8 @@ std::string OpenAIChatStream::content_delta(const std::string& text) {
     }
     content_started_ = true;
     content_ += text;
-    return chunk(identity_, Json{{"content", text}}, nullptr, include_usage_, live_timings_json());
+    return maybe_status_prefix() +
+           chunk(identity_, Json{{"content", text}}, nullptr, include_usage_, live_timings_json());
 }
 
 std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outcome) {
@@ -469,6 +585,14 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
     } else {
         events.push_back(chunk(identity_, Json::object(), finish_reason(outcome.finish_reason),
                                include_usage_, include_usage_ ? Json(nullptr) : final_timings));
+    }
+    // 2026-12-14：final context_status 帧必须无条件发出（不依赖 include_usage）。
+    {
+        const Json final_usage = usage_json(usage_from(outcome));
+        events.push_back("data: " + Json{{"context", final_usage.value("context", Json::object())},
+                                         {"final", true}}
+                                          .dump() +
+                         "\n\n");
     }
     if (include_usage_) {
         events.push_back(usage_chunk(identity_, usage_from(outcome), final_timings,

@@ -86,6 +86,18 @@ struct GenerationOutcome {
     std::uint32_t pool_tokens_at_admit = 0;
     ninfer::ThinkingBudgetStats thinking;
     ninfer::FinishReason finish_reason = ninfer::FinishReason::OutputLimit;
+    // Ring 上下文统计（2026-12-14；进程级单例，C=1 保证请求内正确）
+    std::uint32_t context_span_pages        = 0;
+    std::uint32_t context_resident_pages    = 0;
+    std::uint32_t context_hidden_max        = 0;
+    std::uint32_t context_hidden_final      = 0;
+    std::uint32_t context_mid_hidden_max    = 0;
+    std::uint32_t context_mid_hidden_final  = 0;
+    std::uint32_t retrieve_budget_pages     = 0;
+    std::uint32_t retrieve_restored_pages   = 0;
+    std::uint32_t retrieve_planned_pages    = 0;
+    std::uint32_t excess_restore_max_pages  = 0;
+    std::uint32_t backend_hidden_max_diag   = 0;
     std::optional<std::string> matched_stop_string;
     std::optional<FirstTokenLogprobsView> first_token_logprobs;
     GenerationMetrics metrics;

@@ -1137,6 +1137,13 @@ ServeOptions parse_serve_options(int argc, char** argv) {
         throw std::invalid_argument("--kv-capacity must be at least --max-context "
                                     "(set NINFER_KV_WINDOW=<window tokens> to allow the experimental ring)");
     }
+    if (kv_ring_enabled && options.max_concurrency > 1) {
+        // ring 统计是进程级单例（ring_context_stats.h），C>1 会互染；
+        //   在起服侧 fail-closed，不靠使用方自觉。
+        throw std::invalid_argument(
+            "NINFER_KV_WINDOW (ring) requires --max-concurrency 1: per-request ring context "
+            "statistics are process-wide; set --max-concurrency 1 or unset NINFER_KV_WINDOW");
+    }
     if (options.max_concurrency == 0 || options.max_concurrency > kMaximumConcurrency) {
         throw std::invalid_argument("--max-concurrency must be in [1,8]");
     }

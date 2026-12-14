@@ -56,6 +56,8 @@ public:
     void note_timing(const ninfer::GenerationTimingObservation& timing);
     std::string reasoning_delta(const std::string& text);
     std::string content_delta(const std::string& text);
+    std::string context_status_frame(bool final_flag);
+    std::string maybe_status_prefix();
     std::vector<std::string> finish(const GenerationOutcome& outcome);
 
 private:
@@ -78,6 +80,9 @@ private:
     bool progress_started_                  = false;
     bool content_started_                   = false;
     bool finished_                          = false;
+    bool status_sent_                       = false;
+    std::uint32_t last_status_hidden_       = 0;
+    std::uint64_t last_status_ns_           = 0;
 };
 
 } // namespace ninfer::serve

@@ -4,6 +4,7 @@
 // LOCAL (KVMem content scoring, 2026-10-02): the scorer's published selection + scores. Header-only,
 // host-safe (it pulls cuda_runtime, not a CUDA kernel header), so no build wiring is needed.
 #include "ops/kvmem/kvmem_score.h"
+#include "ops/kvmem/ring_context_stats.h"
 
 #include <algorithm>
 #include <array>
@@ -2763,6 +2764,28 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
             }
         }
     }
+    // Ring 掩码诊断（env 门控，一行打印）
+    //   span / selected / physical_pool / 末 3 页 mapped/device_resident。默认不设=零输出零行为变化。
+    //   用途：钉死 resident 恒 = pool−1 的一页差是否为 write-frontier 页（设计行为）。
+    if (const char* diag_env = std::getenv("NINFER_RING_MASK_DIAG"); diag_env != nullptr && diag_env[0] == '1') {
+        const std::uint32_t pool_usable = pages.physical_pool().usable_pages();
+        std::fprintf(stderr,
+                     "[ninfer] ringdiag: which=%s site=%s span=%u selected=%u mapped=%u pool_usable=%u "
+                     "logcap=%u last3=",
+                     which, site, span_pages, resident, mapped, pool_usable,
+                     addresses.logical_page_capacity());
+        const std::uint32_t tail_begin = span_pages > 3U ? span_pages - 3U : 0U;
+        for (std::uint32_t k = tail_begin; k < span_pages; ++k) {
+            const bool k_past_mapped = k >= mapped;
+            const bool k_resident = k_past_mapped || pages.device_resident(addresses.logical_page(address, k));
+            std::fprintf(stderr, "%u:%d/%d/%d%s", k, k_resident ? 1 : 0, k_past_mapped ? 1 : 0,
+                         (k_past_mapped ? 0 : (pages.device_resident(addresses.logical_page(address, k)) ? 1 : 0)),
+                         (k + 1U == span_pages) ? "\n" : ",");
+        }
+    }
+    // 请求级聚合：text+mapped 唯一事实源，backend 只记 diag max。
+    ::ninfer::ring_stats::state().on_mask(which, site, span_pages, resident, hidden, mid_hidden,
+                                                 pages.physical_pool().usable_pages());
     cache->install_selection(bits);
     // Only a non-zero reading is news: a mask that hides nothing stays silent (no per-step spam).
     if (hidden != 0) {
@@ -3199,6 +3222,9 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
                              text_total, pool, budget, sink_pages, kRestoreSlackPages);
             }
         }
+        // 记录本请求实际生效的预算（含压力区放宽/AUTO 分支），
+        //   与 restored 分开记录——budget=配置生效值，不是请求内 preferred 计数。
+        ::ninfer::ring_stats::state().on_retrieve_budget(budget);
         // ---- P1-a BUDGET LINE (2026-10-05): the pool's split, in one auditable row. --------------
         // WHY: the plan's P1-a asks for "[ring] budgets: skeleton=S, evidence=E, recent=R, free=F
         // (pool P)" so that the NEXT person can see where the KV budget went without reading code.
@@ -3329,6 +3355,10 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
                 last_restored  = restored.size();
                 last_first     = first_page;
                 last_last      = last_page;
+                ::ninfer::ring_stats::state().on_retrieve_planned(
+                    static_cast<std::uint32_t>(preferred.size()));
+                ::ninfer::ring_stats::state().on_retrieve_restored(
+                    static_cast<std::uint32_t>(restored.size()));
                 std::fprintf(stderr,
                              "[ninfer] ring retrieve: which=text preferred=%zu restored=%zu "
                              "first=%u last=%u\n",

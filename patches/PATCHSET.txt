@@ -152,3 +152,10 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-fix-execution-overlay-staging-MTP-chunk-scatter-500.patch` sha256 `16b91de955ef23913e51e5ea630eca5cc2a5c8f9e28c46031b9ba30557a18ee4`
+
+## 追加（publish_engine 20261215_012951）
+
+- 本节起 patches/*.patch 计数 = 58，PATCHSET_FINGERPRINT = `04A0BDF209CBFDBF7B529A10FE87079C1C05DC5A9C380C485FF5E316EBE4F09B`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-feat-serve-ring-usage.context-16-C-1-fail-closed.patch` sha256 `c108332d395db2e3944ea8c411334a78720896828604f502bc88c2610acb86dc`

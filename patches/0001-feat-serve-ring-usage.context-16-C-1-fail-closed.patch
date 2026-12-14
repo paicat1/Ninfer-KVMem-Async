@@ -1,0 +1,588 @@
+From 07ad913ec70b2734adea0e34021e5be01e6f2826 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Mon, 14 Dec 2026 20:11:31 +0800
+Subject: [PATCH] =?UTF-8?q?feat(serve):=20=E6=9A=B4=E9=9C=B2=20ring=20?=
+ =?UTF-8?q?=E4=B8=8A=E4=B8=8B=E6=96=87=E9=81=AE=E8=94=BD=E7=BB=9F=E8=AE=A1?=
+ =?UTF-8?q?=EF=BC=88usage.context=2016=20=E5=AD=97=E6=AE=B5+=E6=B5=81?=
+ =?UTF-8?q?=E5=BC=8F=E7=8A=B6=E6=80=81=E5=B8=A7+C=3D1=20fail-closed?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../qwen3_5/program/storage/context.cpp       |  30 ++++
+ .../src/ops/kvmem/ring_context_stats.h        | 130 ++++++++++++++++++
+ .../src/serve/generation_service.cpp          |  58 +++++++-
+ .../src/serve/generation_service.h            |  12 ++
+ .../fusion-engine-src/src/serve/openai_chat.h |   5 +
+ .../src/serve/openai_chat_response.cpp        | 130 +++++++++++++++++-
+ .../src/serve/serve_options.cpp               |   7 +
+ 7 files changed, 362 insertions(+), 10 deletions(-)
+ create mode 100644 src-tree/fusion-engine-src/src/ops/kvmem/ring_context_stats.h
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index e072f38..290a31b 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -4,6 +4,7 @@
+ // LOCAL (KVMem content scoring, 2026-10-02): the scorer's published selection + scores. Header-only,
+ // host-safe (it pulls cuda_runtime, not a CUDA kernel header), so no build wiring is needed.
+ #include "ops/kvmem/kvmem_score.h"
++#include "ops/kvmem/ring_context_stats.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -2763,6 +2764,28 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
+             }
+         }
+     }
++    // Ring 掩码诊断（env 门控，一行打印）
++    //   span / selected / physical_pool / 末 3 页 mapped/device_resident。默认不设=零输出零行为变化。
++    //   用途：钉死 resident 恒 = pool−1 的一页差是否为 write-frontier 页（设计行为）。
++    if (const char* diag_env = std::getenv("NINFER_RING_MASK_DIAG"); diag_env != nullptr && diag_env[0] == '1') {
++        const std::uint32_t pool_usable = pages.physical_pool().usable_pages();
++        std::fprintf(stderr,
++                     "[ninfer] ringdiag: which=%s site=%s span=%u selected=%u mapped=%u pool_usable=%u "
++                     "logcap=%u last3=",
++                     which, site, span_pages, resident, mapped, pool_usable,
++                     addresses.logical_page_capacity());
++        const std::uint32_t tail_begin = span_pages > 3U ? span_pages - 3U : 0U;
++        for (std::uint32_t k = tail_begin; k < span_pages; ++k) {
++            const bool k_past_mapped = k >= mapped;
++            const bool k_resident = k_past_mapped || pages.device_resident(addresses.logical_page(address, k));
++            std::fprintf(stderr, "%u:%d/%d/%d%s", k, k_resident ? 1 : 0, k_past_mapped ? 1 : 0,
++                         (k_past_mapped ? 0 : (pages.device_resident(addresses.logical_page(address, k)) ? 1 : 0)),
++                         (k + 1U == span_pages) ? "\n" : ",");
++        }
++    }
++    // 请求级聚合：text+mapped 唯一事实源，backend 只记 diag max。
++    ::ninfer::ring_stats::state().on_mask(which, site, span_pages, resident, hidden, mid_hidden,
++                                                 pages.physical_pool().usable_pages());
+     cache->install_selection(bits);
+     // Only a non-zero reading is news: a mask that hides nothing stays silent (no per-step spam).
+     if (hidden != 0) {
+@@ -3199,6 +3222,9 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
+                              text_total, pool, budget, sink_pages, kRestoreSlackPages);
+             }
+         }
++        // 记录本请求实际生效的预算（含压力区放宽/AUTO 分支），
++        //   与 restored 分开记录——budget=配置生效值，不是请求内 preferred 计数。
++        ::ninfer::ring_stats::state().on_retrieve_budget(budget);
+         // ---- P1-a BUDGET LINE (2026-10-05): the pool's split, in one auditable row. --------------
+         // WHY: the plan's P1-a asks for "[ring] budgets: skeleton=S, evidence=E, recent=R, free=F
+         // (pool P)" so that the NEXT person can see where the KV budget went without reading code.
+@@ -3329,6 +3355,10 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
+                 last_restored  = restored.size();
+                 last_first     = first_page;
+                 last_last      = last_page;
++                ::ninfer::ring_stats::state().on_retrieve_planned(
++                    static_cast<std::uint32_t>(preferred.size()));
++                ::ninfer::ring_stats::state().on_retrieve_restored(
++                    static_cast<std::uint32_t>(restored.size()));
+                 std::fprintf(stderr,
+                              "[ninfer] ring retrieve: which=text preferred=%zu restored=%zu "
+                              "first=%u last=%u\n",
+diff --git a/src-tree/fusion-engine-src/src/ops/kvmem/ring_context_stats.h b/src-tree/fusion-engine-src/src/ops/kvmem/ring_context_stats.h
+new file mode 100644
+index 0000000..8cfb6b3
+--- /dev/null
++++ b/src-tree/fusion-engine-src/src/ops/kvmem/ring_context_stats.h
+@@ -0,0 +1,130 @@
++// ring_context_stats.h — 请求级 ring 上下文统计单例（2026-12-14：请求级 ring 上下文统计，text+mapped 为唯一事实源）
++// 约束：KVMem ring 路径要求 max_concurrency=1（引擎已拒绝 C>1），故进程级单例对当前请求正确。
++// 读侧：serve 层在响应组装时读快照；写侧：context.cpp 在 mask 安装 / retrieve 恢复处更新。
++// 中文注释说明用途，代码 ASCII。
++#pragma once
++#include <atomic>
++#include <cstdint>
++
++namespace ninfer {
++namespace ring_stats {
++
++struct Snapshot {
++    std::uint32_t span_pages      = 0;
++    std::uint32_t resident_pages  = 0;
++    std::uint32_t hidden_max      = 0;
++    std::uint32_t hidden_final    = 0;
++    std::uint32_t mid_max         = 0;
++    std::uint32_t mid_final       = 0;
++    std::uint32_t budget_pages    = 0;
++    std::uint32_t restored_pages  = 0;
++    std::uint32_t backend_hidden_max = 0;
++    std::uint32_t planned_pages       = 0;
++    std::uint32_t deficit_max_pages   = 0;
++    std::uint32_t pool_pages          = 0;
++};
++
++struct State {
++    std::atomic<std::uint32_t> span{0};
++    std::atomic<std::uint32_t> resident{0};
++    std::atomic<std::uint32_t> hidden_max{0};
++    std::atomic<std::uint32_t> hidden_final{0};
++    std::atomic<std::uint32_t> mid_max{0};
++    std::atomic<std::uint32_t> mid_final{0};
++    std::atomic<std::uint32_t> budget{0};
++    std::atomic<std::uint32_t> restored{0};
++    std::atomic<std::uint32_t> backend_hidden_max{0};
++    std::atomic<std::uint32_t> planned{0};
++    std::atomic<std::uint32_t> deficit_max{0};
++    std::atomic<std::uint32_t> pool{0};
++
++    void reset() noexcept {
++        span.store(0, std::memory_order_relaxed);
++        resident.store(0, std::memory_order_relaxed);
++        hidden_max.store(0, std::memory_order_relaxed);
++        hidden_final.store(0, std::memory_order_relaxed);
++        mid_max.store(0, std::memory_order_relaxed);
++        mid_final.store(0, std::memory_order_relaxed);
++        budget.store(0, std::memory_order_relaxed);
++        restored.store(0, std::memory_order_relaxed);
++        backend_hidden_max.store(0, std::memory_order_relaxed);
++        planned.store(0, std::memory_order_relaxed);
++        deficit_max.store(0, std::memory_order_relaxed);
++        pool.store(0, std::memory_order_relaxed);
++    }
++
++    // text + site=mapped only（schema 唯一事实源）；backend 只记 diag max。
++    // planned=选中集页数，restored=选中集在本轮结束时的驻留数（含本就驻留页）；
++    //   planned-restored 因此是"选中集驻留缺口"，不是 H2D 失败计数。
++    void on_mask(const char* which, const char* site, std::uint32_t span_p, std::uint32_t resident_p,
++                 std::uint32_t hidden_p, std::uint32_t mid_hidden_p,
++                 std::uint32_t pool_usable_p = 0) noexcept {
++        if (which == nullptr || site == nullptr) { return; }
++        const bool is_text = (which[0] == 't');
++        const bool is_mapped = (site[0] == 'm');
++        if (is_text && is_mapped) { pool.store(pool_usable_p, std::memory_order_relaxed); }
++        if (!(is_text && is_mapped)) {
++            if (!is_text) {
++                const std::uint32_t prev = backend_hidden_max.load(std::memory_order_relaxed);
++                if (hidden_p > prev) { backend_hidden_max.store(hidden_p, std::memory_order_relaxed); }
++            }
++            return;
++        }
++        span.store(span_p, std::memory_order_relaxed);
++        resident.store(resident_p, std::memory_order_relaxed);
++        hidden_final.store(hidden_p, std::memory_order_relaxed);
++        mid_final.store(mid_hidden_p, std::memory_order_relaxed);
++        if (hidden_p > hidden_max.load(std::memory_order_relaxed)) {
++            hidden_max.store(hidden_p, std::memory_order_relaxed);
++        }
++        if (mid_hidden_p > mid_max.load(std::memory_order_relaxed)) {
++            mid_max.store(mid_hidden_p, std::memory_order_relaxed);
++        }
++    }
++
++    void on_retrieve_budget(std::uint32_t budget_p) noexcept {
++        budget.store(budget_p, std::memory_order_relaxed);
++    }
++    void on_retrieve_restored(std::uint32_t restored_p) noexcept {
++        restored.store(restored_p, std::memory_order_relaxed);
++        // 亏空取历史最大（max 语义），不回退覆盖。
++        const std::uint32_t p = planned.load(std::memory_order_relaxed);
++        const std::uint32_t d = p > restored_p ? p - restored_p : 0U;
++        if (d > deficit_max.load(std::memory_order_relaxed)) {
++            deficit_max.store(d, std::memory_order_relaxed);
++        }
++    }
++    void on_retrieve_planned(std::uint32_t planned_p) noexcept {
++        planned.store(planned_p, std::memory_order_relaxed);
++    }
++
++    Snapshot snapshot() const noexcept {
++        Snapshot s;
++        s.span_pages         = span.load(std::memory_order_relaxed);
++        s.resident_pages     = resident.load(std::memory_order_relaxed);
++        s.hidden_max         = hidden_max.load(std::memory_order_relaxed);
++        s.hidden_final       = hidden_final.load(std::memory_order_relaxed);
++        s.mid_max            = mid_max.load(std::memory_order_relaxed);
++        s.mid_final          = mid_final.load(std::memory_order_relaxed);
++        s.budget_pages       = budget.load(std::memory_order_relaxed);
++        s.restored_pages     = restored.load(std::memory_order_relaxed);
++        s.backend_hidden_max = backend_hidden_max.load(std::memory_order_relaxed);
++        s.planned_pages      = planned.load(std::memory_order_relaxed);
++        // 读点在 snapshot：保留历史 max，并以当前 planned/restored 对
++        // 再取一次 max（无行为变化；语义见 V3：planned-restored=选中集驻留缺口，restored 含本就驻留页）。
++        const std::uint32_t cur_deficit =
++            s.planned_pages > s.restored_pages ? s.planned_pages - s.restored_pages : 0U;
++        const std::uint32_t hist = deficit_max.load(std::memory_order_relaxed);
++        s.deficit_max_pages = cur_deficit > hist ? cur_deficit : hist;
++        s.pool_pages         = pool.load(std::memory_order_relaxed);
++        return s;
++    }
++};
++
++inline State& state() noexcept {
++    static State s;
++    return s;
++}
++
++} // namespace ring_stats
++} // namespace ninfer
+diff --git a/src-tree/fusion-engine-src/src/serve/generation_service.cpp b/src-tree/fusion-engine-src/src/serve/generation_service.cpp
+index 4e8c249..3d69188 100644
+--- a/src-tree/fusion-engine-src/src/serve/generation_service.cpp
++++ b/src-tree/fusion-engine-src/src/serve/generation_service.cpp
+@@ -1,4 +1,5 @@
+ #include "serve/generation_service.h"
++#include "ops/kvmem/ring_context_stats.h"
+ 
+ #include "product/media_acquire/acquire.h"
+ #include "serve/console_log.h"
+@@ -9,6 +10,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <cstddef>
++#include <cstdlib>
+ #include <iterator>
+ #include <mutex>
+ #include <stdexcept>
+@@ -333,16 +335,42 @@ void GenerationService::warn_on_prompt_over_pool(std::uint32_t prompt_count) con
+         state.last_emit  = now;
+     }
+ 
++    // 警告文案 v2——准入可算的预测值 + 可见子集说明；30s 节流保留。
++    const std::uint32_t sink_pages = [&pool] {
++        const char* e = std::getenv("NINFER_KV_SINK");
++        const long t = e != nullptr ? std::strtol(e, nullptr, 10) : 256L;
++        return t > 0 ? static_cast<std::uint32_t>(t) / (pool.page_tokens ? pool.page_tokens : 64U) : 0U;
++    }();
++    const std::uint32_t k_pages = pages > pool.pool_pages
++                                      ? static_cast<std::uint32_t>(pages - pool.pool_pages)
++                                      : 0U;
++    const std::uint32_t budget_pages = [&pool] {
++        const char* r = std::getenv("NINFER_KV_RETRIEVE");
++        const char* s = std::getenv("NINFER_KV_RETRIEVE_SHARE");
++        const long rt = r != nullptr ? std::strtol(r, nullptr, 10) : 0L;
++        const long sh = s != nullptr ? std::strtol(s, nullptr, 10) : 50L;
++        const std::uint32_t rp = rt > 0
++                                     ? static_cast<std::uint32_t>(rt) / (pool.page_tokens ? pool.page_tokens : 64U)
++                                     : 0U;
++        const std::uint32_t sp = static_cast<std::uint32_t>(pool.pool_pages * (sh > 0 ? sh : 50) / 100);
++        return rp < sp ? rp : sp;
++    }();
+     std::string message =
+         "prompt exceeds the resident Device KV pool: prompt " + std::to_string(prompt_count) +
+         " tokens (" + std::to_string(pages) + " pages) > pool " + std::to_string(pool.pool_tokens) +
+-        " tokens (" + std::to_string(pool.pool_pages) +
+-        " pages). Part of the prompt is therefore not resident, and the MIDDLE of such a prompt "
+-        "has been measured to go missing with no error line, HTTP 200 and a plausible wrong "
+-        "answer; the root cause is not localized. Treat every answer to this request as "
+-        "unverified against its context, and raise --kv-capacity to at least the prompt's token "
+-        "count (measured: prompt >= pool is the condition that reproduces it) before reading a "
+-        "result.";
++        " tokens (" + std::to_string(pool.pool_pages) + " pages).\n"
++        "This request's attention will omit approximately " + std::to_string(k_pages) +
++        " pages of the prompt, where K = P - Q\n"
++        "(P = prompt pages, Q = pool pages; over-estimate: the ring's retrieval selection may cover "
++        "a different subset than the middle).\n"
++        "What remains visible: the first " + std::to_string(sink_pages) +
++        " attention-sink pages + up to " + std::to_string(budget_pages) +
++        " retrieval-selected pages + the current chunk frontier. The rest is masked out of "
++        "attention BY DESIGN, not corrupted.\n"
++        "Treat every answer to this request as unverified against its context. Raise --kv-capacity "
++        "to at least " + std::to_string(prompt_count) +
++        " tokens, or compress the context before retrying - repeating the same request unchanged "
++        "reproduces the same truncation.";
+     if (suppressed != 0) {
+         message += " [" + std::to_string(suppressed) +
+                    " more over-pool request(s) since the previous line]";
+@@ -569,6 +597,8 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& incomin
+             prepared.thinking_budget.reset();
+         }
+         prepared.prompt_tokens = static_cast<int>(prompt.summary().prompt_tokens);
++        // 2026-12-14：请求级 ring 统计从本请求重新累计（C=1 单例约束见 ring_context_stats.h）。
++        ninfer::ring_stats::state().reset();
+         // Two-state accounting for request_log: capture the pool size on the same cold path that
+         // already reads pool_snapshot() for the warning below. Never call pool_snapshot() from a
+         // constructor (2026-10-01: silent death before the worker creates the core program).
+@@ -652,6 +682,20 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
+     outcome.reasoning_tokens    = static_cast<int>(result.reasoning_tokens);
+     outcome.thinking            = result.thinking;
+     outcome.finish_reason       = result.finish_reason;
++    {
++        const auto rs = ninfer::ring_stats::state().snapshot();
++        outcome.context_span_pages       = rs.span_pages;
++        outcome.context_resident_pages   = rs.resident_pages;
++        outcome.context_hidden_max       = rs.hidden_max;
++        outcome.context_hidden_final     = rs.hidden_final;
++        outcome.context_mid_hidden_max   = rs.mid_max;
++        outcome.context_mid_hidden_final = rs.mid_final;
++        outcome.retrieve_budget_pages    = rs.budget_pages;
++        outcome.retrieve_restored_pages  = rs.restored_pages;
++        outcome.retrieve_planned_pages   = rs.planned_pages;
++        outcome.excess_restore_max_pages = rs.deficit_max_pages;
++        outcome.backend_hidden_max_diag  = rs.backend_hidden_max;
++    }
+     outcome.matched_stop_string = std::move(result.matched_stop_string);
+     if (result.first_token_logprobs) {
+         const auto view = [this](const ninfer::TokenLogprob& entry) {
+diff --git a/src-tree/fusion-engine-src/src/serve/generation_service.h b/src-tree/fusion-engine-src/src/serve/generation_service.h
+index 1503003..3c5a810 100644
+--- a/src-tree/fusion-engine-src/src/serve/generation_service.h
++++ b/src-tree/fusion-engine-src/src/serve/generation_service.h
+@@ -86,6 +86,18 @@ struct GenerationOutcome {
+     std::uint32_t pool_tokens_at_admit = 0;
+     ninfer::ThinkingBudgetStats thinking;
+     ninfer::FinishReason finish_reason = ninfer::FinishReason::OutputLimit;
++    // Ring 上下文统计（2026-12-14；进程级单例，C=1 保证请求内正确）
++    std::uint32_t context_span_pages        = 0;
++    std::uint32_t context_resident_pages    = 0;
++    std::uint32_t context_hidden_max        = 0;
++    std::uint32_t context_hidden_final      = 0;
++    std::uint32_t context_mid_hidden_max    = 0;
++    std::uint32_t context_mid_hidden_final  = 0;
++    std::uint32_t retrieve_budget_pages     = 0;
++    std::uint32_t retrieve_restored_pages   = 0;
++    std::uint32_t retrieve_planned_pages    = 0;
++    std::uint32_t excess_restore_max_pages  = 0;
++    std::uint32_t backend_hidden_max_diag   = 0;
+     std::optional<std::string> matched_stop_string;
+     std::optional<FirstTokenLogprobsView> first_token_logprobs;
+     GenerationMetrics metrics;
+diff --git a/src-tree/fusion-engine-src/src/serve/openai_chat.h b/src-tree/fusion-engine-src/src/serve/openai_chat.h
+index 71f6f09..05db708 100644
+--- a/src-tree/fusion-engine-src/src/serve/openai_chat.h
++++ b/src-tree/fusion-engine-src/src/serve/openai_chat.h
+@@ -56,6 +56,8 @@ public:
+     void note_timing(const ninfer::GenerationTimingObservation& timing);
+     std::string reasoning_delta(const std::string& text);
+     std::string content_delta(const std::string& text);
++    std::string context_status_frame(bool final_flag);
++    std::string maybe_status_prefix();
+     std::vector<std::string> finish(const GenerationOutcome& outcome);
+ 
+ private:
+@@ -78,6 +80,9 @@ private:
+     bool progress_started_                  = false;
+     bool content_started_                   = false;
+     bool finished_                          = false;
++    bool status_sent_                       = false;
++    std::uint32_t last_status_hidden_       = 0;
++    std::uint64_t last_status_ns_           = 0;
+ };
+ 
+ } // namespace ninfer::serve
+diff --git a/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp b/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
+index 6534eb0..1eb5860 100644
+--- a/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
++++ b/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
+@@ -1,13 +1,16 @@
+ #include "serve/openai_chat.h"
+ 
++#include "ops/kvmem/ring_context_stats.h"
+ #include "serve/generation_service.h"
+ #include "serve/openai_common.h"
+ 
+ #include <nlohmann/json.hpp>
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdlib>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
+@@ -23,6 +26,22 @@ struct CompletionUsage {
+     int completion_tokens = 0;
+     int cached_tokens     = 0;
+     int reasoning_tokens  = 0;
++    // 2026-12-14：ring 上下文统计
++    std::uint32_t context_span_pages       = 0;
++    std::uint32_t context_resident_pages   = 0;
++    std::uint32_t context_hidden_max       = 0;
++    std::uint32_t context_hidden_final     = 0;
++    std::uint32_t context_mid_hidden_max   = 0;
++    std::uint32_t context_mid_hidden_final = 0;
++    std::uint32_t context_structural_hidden = 0;
++    std::uint32_t excess_restore_max       = 0;
++    std::uint32_t excess_hidden_max        = 0;
++    std::uint32_t retrieve_budget_pages    = 0;
++    std::uint32_t retrieve_restored_pages  = 0;
++    std::uint32_t backend_hidden_max_diag  = 0;
++    std::uint32_t pool_tokens_at_admit     = 0;
++    bool instrument_mismatch               = false;
++    bool thinking_budget_exhausted         = false;
+ };
+ 
+ struct CompletionTimings {
+@@ -175,21 +194,81 @@ Json tool_calls_json(const std::vector<ToolCall>& calls, bool include_index) {
+ 
+ Json usage_json(const CompletionUsage& usage) {
+     const int cached_tokens = std::clamp(usage.cached_tokens, 0, usage.prompt_tokens);
++    const std::uint32_t structural = usage.context_structural_hidden;
++    // max 口径下 verification_status 的语义 = "全程无恢复亏空"（excess_max==0），
++    //   不宣称"上下文完整"；完整性异常由 instrument_mismatch 兜底（P1-a：mismatch ⇒ unverified）。
++    // P1-a：求值在 mismatch 计算之后。
++    const bool verified = (usage.excess_restore_max == 0) && !usage.instrument_mismatch;
++    Json context{
++        {"verification_status", verified ? "verified" : "unverified"},
++        {"quality_grade", structural > 0 ? "truncated_by_capacity" : "full"},
++        {"span_pages", usage.context_span_pages},
++        {"resident_pages", usage.context_resident_pages},
++        {"hidden_max_pages", usage.context_hidden_max},
++        {"hidden_final_pages", usage.context_hidden_final},
++        {"mid_hidden_max_pages", usage.context_mid_hidden_max},
++        {"mid_hidden_final_pages", usage.context_mid_hidden_final},
++        {"structural_hidden_pages", structural},
++        {"excess_restore_max_pages", usage.excess_restore_max},
++        {"excess_hidden_max_pages", usage.excess_hidden_max},
++        {"dropped_tokens", static_cast<std::uint64_t>(usage.context_hidden_max) * 64U},
++        {"retrieve_budget_pages", usage.retrieve_budget_pages},
++        {"retrieve_restored_pages", usage.retrieve_restored_pages},
++        {"instrument_mismatch", usage.instrument_mismatch},
++        {"backend_hidden_max_pages_diag", usage.backend_hidden_max_diag},
++    };
+     return Json{{"prompt_tokens", usage.prompt_tokens},
+                 {"prompt_tokens_details", Json{{"cached_tokens", cached_tokens}}},
+                 {"completion_tokens", usage.completion_tokens},
+                 {"completion_tokens_details",
+                  Json{{"reasoning_tokens", std::max(0, usage.reasoning_tokens)}}},
++                {"thinking_budget_exhausted", usage.thinking_budget_exhausted},
++                {"context", std::move(context)},
+                 {"total_tokens", usage.prompt_tokens + usage.completion_tokens}};
+ }
+ 
+ CompletionUsage usage_from(const GenerationOutcome& outcome) {
+-    return CompletionUsage{
++    CompletionUsage usage{
+         .prompt_tokens     = outcome.prompt_tokens,
+         .completion_tokens = outcome.completion_tokens,
+         .cached_tokens     = static_cast<int>(outcome.metrics.prefix_cache_hit_tokens),
+         .reasoning_tokens  = outcome.reasoning_tokens,
+     };
++    usage.context_span_pages        = outcome.context_span_pages;
++    usage.context_resident_pages    = outcome.context_resident_pages;
++    usage.context_hidden_max        = outcome.context_hidden_max;
++    usage.context_hidden_final      = outcome.context_hidden_final;
++    usage.context_mid_hidden_max    = outcome.context_mid_hidden_max;
++    usage.context_mid_hidden_final  = outcome.context_mid_hidden_final;
++    usage.retrieve_budget_pages     = outcome.retrieve_budget_pages;
++    usage.retrieve_restored_pages   = outcome.retrieve_restored_pages;
++    usage.backend_hidden_max_diag   = outcome.backend_hidden_max_diag;
++    usage.pool_tokens_at_admit      = outcome.pool_tokens_at_admit;
++    // structural = max(0, span − (pool − sink))；pool 几何缺失时按 0 记并置 instrument_mismatch。
++    const std::uint32_t span = outcome.context_span_pages;
++    const std::uint32_t pool_pages = outcome.pool_tokens_at_admit / 64U;
++    if (pool_pages == 0U) {
++        usage.context_structural_hidden = 0;
++        usage.instrument_mismatch       = (span != 0U);
++    } else {
++        // （2026-12-14：三份运行日志实证 hidden=span−pool 精确、sink 页驻留可见）：
++        //   structural = max(0, span − pool)；不再减 sink（旧式偏差恒=sink 页数）。
++        usage.context_structural_hidden = span > pool_pages ? span - pool_pages : 0U;
++        const std::uint32_t hidden = outcome.context_hidden_max;
++        // 取历史最大亏空（max 语义）。
++        usage.excess_restore_max = outcome.excess_restore_max_pages;
++        usage.excess_hidden_max =
++            hidden > usage.context_structural_hidden ? hidden - usage.context_structural_hidden : 0U;
++        // 交叉自检（D4，钉死后 threshold=2）：hidden ≈ structural + excess_restore
++        const std::uint32_t expected = usage.context_structural_hidden + usage.excess_restore_max;
++        const std::uint32_t diff = hidden > expected ? hidden - expected : expected - hidden;
++        usage.instrument_mismatch = diff > 2U;
++    }
++    const auto& th = outcome.thinking;
++    usage.thinking_budget_exhausted =
++        th.configured_budget.has_value() && th.applied &&
++        outcome.reasoning_tokens >= static_cast<int>(*th.configured_budget);
++    return usage;
+ }
+ 
+ // A token's bytes as JSON text: an invalid or truncated UTF-8 sequence becomes U+FFFD, since a
+@@ -417,12 +496,48 @@ Json OpenAIChatStream::live_timings_json() const {
+     return timings_json(observation_timings(prompt_tokens_, cached_tokens_, *live_timing_));
+ }
+ 
++std::string OpenAIChatStream::context_status_frame(bool final_flag) {
++    // 2026-12-14：流式 context_status 帧。final 帧字段由调用方补齐。
++    const auto rs = ninfer::ring_stats::state().snapshot();
++    const std::uint32_t structural_live =
++        rs.span_pages > rs.pool_pages ? rs.span_pages - rs.pool_pages : 0U;
++    Json ctx{{"span_pages", rs.span_pages},
++             {"resident_pages", rs.resident_pages},
++             {"structural_hidden_pages", structural_live},
++             {"phase", final_flag ? "final" : "live"},
++             {"hidden_max_pages", rs.hidden_max},
++             {"hidden_final_pages", rs.hidden_final},
++             {"mid_hidden_max_pages", rs.mid_max},
++             {"mid_hidden_final_pages", rs.mid_final}};
++    return "data: " + Json{{"context", ctx}, {"final", final_flag}}.dump() + "\n\n";
++}
++
++std::string OpenAIChatStream::maybe_status_prefix() {
++    // D2：5s 或 hidden 增长 >=64 页触发；首个 delta 必发（即转换点/首 token 前入队）。
++    const auto rs = ninfer::ring_stats::state().snapshot();
++    const auto now = static_cast<std::uint64_t>(
++        std::chrono::duration_cast<std::chrono::nanoseconds>(
++            std::chrono::steady_clock::now().time_since_epoch())
++            .count());
++    const bool due = !status_sent_ || last_status_ns_ == 0 ||
++                     (now - last_status_ns_) >= 5000000000ULL;
++    const bool grow = rs.hidden_max >= last_status_hidden_ + 64U;
++    if (!(due || grow)) {
++        return {};
++    }
++    status_sent_       = true;
++    last_status_ns_    = now;
++    last_status_hidden_ = rs.hidden_max;
++    return context_status_frame(false);
++}
++
+ std::string OpenAIChatStream::reasoning_delta(const std::string& text) {
+     if (!started_ || finished_ || content_started_) {
+         throw std::logic_error("invalid OpenAI Chat reasoning delta state");
+     }
+     reasoning_ += text;
+-    return chunk(identity_, Json{{"reasoning_content", text}}, nullptr, include_usage_,
++    return maybe_status_prefix() +
++           chunk(identity_, Json{{"reasoning_content", text}}, nullptr, include_usage_,
+                  live_timings_json());
+ }
+ 
+@@ -432,7 +547,8 @@ std::string OpenAIChatStream::content_delta(const std::string& text) {
+     }
+     content_started_ = true;
+     content_ += text;
+-    return chunk(identity_, Json{{"content", text}}, nullptr, include_usage_, live_timings_json());
++    return maybe_status_prefix() +
++           chunk(identity_, Json{{"content", text}}, nullptr, include_usage_, live_timings_json());
+ }
+ 
+ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outcome) {
+@@ -470,6 +586,14 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
+         events.push_back(chunk(identity_, Json::object(), finish_reason(outcome.finish_reason),
+                                include_usage_, include_usage_ ? Json(nullptr) : final_timings));
+     }
++    // 2026-12-14：final context_status 帧必须无条件发出（不依赖 include_usage）。
++    {
++        const Json final_usage = usage_json(usage_from(outcome));
++        events.push_back("data: " + Json{{"context", final_usage.value("context", Json::object())},
++                                         {"final", true}}
++                                          .dump() +
++                         "\n\n");
++    }
+     if (include_usage_) {
+         events.push_back(usage_chunk(identity_, usage_from(outcome), final_timings,
+                                      usage_chunk_choice_));
+diff --git a/src-tree/fusion-engine-src/src/serve/serve_options.cpp b/src-tree/fusion-engine-src/src/serve/serve_options.cpp
+index 2b6d29f..49c428c 100644
+--- a/src-tree/fusion-engine-src/src/serve/serve_options.cpp
++++ b/src-tree/fusion-engine-src/src/serve/serve_options.cpp
+@@ -1137,6 +1137,13 @@ ServeOptions parse_serve_options(int argc, char** argv) {
+         throw std::invalid_argument("--kv-capacity must be at least --max-context "
+                                     "(set NINFER_KV_WINDOW=<window tokens> to allow the experimental ring)");
+     }
++    if (kv_ring_enabled && options.max_concurrency > 1) {
++        // ring 统计是进程级单例（ring_context_stats.h），C>1 会互染；
++        //   在起服侧 fail-closed，不靠使用方自觉。
++        throw std::invalid_argument(
++            "NINFER_KV_WINDOW (ring) requires --max-concurrency 1: per-request ring context "
++            "statistics are process-wide; set --max-concurrency 1 or unset NINFER_KV_WINDOW");
++    }
+     if (options.max_concurrency == 0 || options.max_concurrency > kMaximumConcurrency) {
+         throw std::invalid_argument("--max-concurrency must be in [1,8]");
+     }
+-- 
+2.55.0.windows.4
+

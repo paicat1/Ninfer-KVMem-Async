@@ -61,7 +61,8 @@ ENGINE_DIR  = os.path.dirname(ENGINE)
 #   换代链：108016D2（12-06）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15）→ 5C976DFB（12-11 20:05 起）→ 9F21AE87（12-12 11:24 起）。
 # 2026-12-12（9F21AE87 转正）：req#160 scatter 500 根因修复件上位（MTP overlay chunk 边界 off-by-one；
 #   交叉审核双侧收敛：原条件重放 312 msgs/media 23/200K done+scatter-shape 0，详构建史 §280）。
-ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 9F21AE87158F7B53
+ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 0A85319C09466A4F
+# 2026-12-14（0a85319c 转正）：现役位更新为 schema 版
 # 2026-10-31：16 个 DLL（libcurl/z/cublas/avcodec…）只在 self-built-20261008\；lineage\ 件零 DLL。
 # 启动器直跑 lineage\*.exe 时必须把 DLL 目录放进 PATH，否则加载器报 libcurl.dll / z.dll 缺失。
 DLL_DIR = os.path.join(ROOT, "engine", "self-built-20261008")
@@ -101,7 +102,7 @@ def _registry_seed():
         {"label": "★★★现役 · 9F21AE87（20261212 · req#160 scatter 500 根因修复）",
          "path": ENGINE_SELF,
          "tags": ["现役", "9F21AE87", "req160修复", "overlay-staging外提"],
-         "note": "2026-12-12 11:24 部署至现役位。sha16 9F21AE87158F7B53，691,359,232 B；含 req#160 根因修复（workspace.h overlay 分配门外提 + text.cpp staging 外提，MTP overlay chunk 边界 off-by-one）。"
+         "note": "2026-12-12 11:24 部署至现役位。sha16 0A85319C09466A4F，691,355,136 B；含 req#160 根因修复（workspace.h overlay 分配门外提 + text.cpp staging 外提，MTP overlay chunk 边界 off-by-one）。"
                  "换代链：5CB1340D（11-27 B 计划）→ 108016D2（12-06）→ E73A1558（12-09）→ A03182D0（12-09 19:15）→ 5C976DFB（12-11 20:05）→ 9F21AE87（12-12 11:24）。",
          "status": "生产", "added": "2026-12-12", "replaced_by": "",
          "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"},
@@ -2709,7 +2710,7 @@ class LauncherApp:
         _ps1 = os.path.join(ROOT, "scripts", "start_guard.ps1")
         _arr = "@('" + "','".join(str(a).replace("'", "''") for a in argv) + "')"
         _cmd = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-                "& '%s' -Tag 'launcher' -Exe '%s' -CliArgs %s -EnvJson '%s' %s"
+                "& '%s' -Tag 'launcher' -Exe '%s' -CliArgs %s -EnvJson '%s' %s; exit [int]$LASTEXITCODE"
                 % (_ps1, str(exe).replace("'", "''"), _arr,
                    _json.dumps(env_map, ensure_ascii=False).replace("'", "''"),
                    ("-DiffReason '" + reason.replace("'", "''") + "'") if reason else ""))
@@ -2723,6 +2724,80 @@ class LauncherApp:
         except Exception as e:
             return 1, ("start_guard 调用失败（fail-closed，不起服）：%r" % (e,))
 
+    # ---- 2026-12-14（预设重新标定）：起服前后自检 --------------------------
+    def _existing_engines(self):
+        """返回正在运行的 ninfer-serve.exe PID 列表（换档前冲突检测用）。"""
+        try:
+            r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ninfer-serve.exe", "/NH",
+                                "/FO", "CSV"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=15,
+                               creationflags=0x08000000)
+        except Exception:
+            return []
+        pids = []
+        for line in (r.stdout or "").splitlines():
+            parts = [p.strip().strip('"') for p in line.split('","')]
+            if parts and parts[0].lower() == "ninfer-serve.exe":
+                try:
+                    pids.append(int(parts[1]))
+                except (IndexError, ValueError):
+                    pass
+        return pids
+
+    def _stop_engines(self, pids):
+        """终止旧引擎进程树并等端口释放（最多 20s）；返回是否已全部退出。"""
+        for pid in pids:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, text=True, errors="replace",
+                           creationflags=0x08000000)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if not self._existing_engines():
+                return True
+            time.sleep(1)
+        return not self._existing_engines()
+
+    def _watch_readiness(self, proc, logfile):
+        """起服后盯日志/进程，把 READY / FATAL / 退出写进状态栏。
+        根因：此前启动器起完即撒手，成功失败都靠用户自己看控制台。"""
+        def _run():
+            t0 = time.time()
+            verdict, detail = None, ""
+            while time.time() - t0 < 240:
+                time.sleep(1)
+                txt = ""
+                try:
+                    txt = io.open(logfile, "r", encoding="utf-8", errors="replace").read()
+                except Exception:
+                    pass
+                if "listening on http" in txt:
+                    verdict = "READY"
+                    break
+                if "FATAL" in txt:
+                    verdict = "FATAL"
+                    for line in txt.splitlines():
+                        if "FATAL" in line:
+                            detail = line.strip()[:180]
+                    break
+                if proc.poll() is not None:
+                    verdict, detail = "EXIT", "tee 退出码 %s" % proc.returncode
+                    break
+            dt = time.time() - t0
+            if verdict == "READY":
+                self.status.config(text="已就绪：listening on :%d（%.0fs）｜日志：%s"
+                                   % (self._port(), dt, logfile), fg="#4a6b4a")
+            elif verdict == "FATAL":
+                self.status.config(text="起服失败（FATAL）：%s｜日志：%s"
+                                   % (detail or "见日志", logfile), fg="#a33a3a")
+            elif verdict == "EXIT":
+                self.status.config(text="起服进程退出（%s）｜日志：%s" % (detail, logfile),
+                                   fg="#a33a3a")
+            else:
+                self.status.config(text="240s 未见 listening（可能仍在加载）｜日志：%s"
+                                   % logfile, fg="#8a5a2a")
+        import threading
+        threading.Thread(target=_run, daemon=True).start()
+
     def _launch(self):
         warns = validate(self.selection, self._engine_path())
         hard = [w for w in warns if "未找到" in w or "非 ASCII" in w]
@@ -2730,6 +2805,24 @@ class LauncherApp:
             messagebox.showerror("无法启动", "\n".join(hard))
             return
         exe, argv = build_command(self.selection, self._port(), self._engine_path())
+        # 2026-12-14：换档前冲突检测（实测：旧引擎在跑时，新实例永远到不了 listening）
+        _running = self._existing_engines()
+        if _running:
+            if not messagebox.askyesno(
+                    "已有引擎在运行",
+                    "检测到 %d 个 ninfer-serve 正在运行（PID: %s）。\n\n"
+                    "同一端口只能有一个引擎；不先停止旧引擎，新档起不来。\n"
+                    "是否停止旧引擎并继续启动？"
+                    % (len(_running), ", ".join(str(p) for p in _running))):
+                self.status.config(text="已取消：旧引擎仍在运行（起新档前请先停旧引擎）",
+                                   fg="#8a5a2a")
+                return
+            if not self._stop_engines(_running):
+                messagebox.showerror("停止旧引擎失败",
+                                     "旧引擎在 20s 内未退出，请手动关窗后重试。")
+                return
+            self.status.config(text="已停止旧引擎：%s"
+                               % ", ".join(str(p) for p in _running), fg="#8a5a2a")
         if not messagebox.askyesno("启动确认", f"确认启动 serve？\n\n{exe}\n\n端口: {self._port()}\n\n"
                                                f"（会在新控制台窗口运行；关窗 = 停服）"):
             return
@@ -2785,6 +2878,7 @@ class LauncherApp:
             #   都会撞 gate 的"无记录进程"——这里补登记，根治结构性缺口。
             import threading
             threading.Thread(target=self._record_spawn_ledger, args=(proc.pid, exe), daemon=True).start()
+            self._watch_readiness(proc, logfile)   # 2026-12-14：起服后就绪/失败监视
             applied_env = len(PRESET_ENV.get(env_profile, {}) or {})
             env_note = ("　[env 配对：%s（%d 项）]" % (env_profile, applied_env)) if applied_env else ""
             _arm = ASYNC_OPTIONS.get(self.selection.get("async", "on"), ASYNC_OPTIONS["on"])[0]

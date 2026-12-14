@@ -9391,3 +9391,15 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 
 **待续（2026-12-12 14:2x 挂账处置销账更新）**：①GUI 弹窗/状态栏文案——happy path 已机器闭环（台账 tag=launcher `diffs=[]`），仅差异/钳制罕见路径的弹窗与警告文案待真机触发目验（保留待续）；②漏判疑点**销账**：引擎在跑时实测 `_engine_process_running=True / detect=unknown / resolve=unknown`——与设计一致，unknown=设计值非漏判（此前 12:4x 测得 igpu 是引擎刚停时取的样）；③`tools\regression.py` 缺失**销账**：`smart_push.ps1:895` 自述「Absent in this repo -> WARN + skip (placeholder kept for future gates)」——设计内占位钩子，WARN=预期路径；git 全历史查无此文件=从未落地而非丢失，未来要上 regression 门时再实现；④`repro/` 待处置**销账**：`.git/info/exclude:83` `repro/*.bundle` 已排除新 bundle（发布 bundle 本地留存不入库），旧 4 bundle + MANIFEST.txt 已跟踪，`git status` 干净——前记「untracked 待处置」为误记。
 - 引擎树发布机械化 20261215_012951：line-coder390@07ad913 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §282 ring 上下文遮蔽统计（schema 信号通道）落地+转正+发布闭环（2026-12-14 至 12-15 凌晨）
+
+**数字**：engine-src 07ad913ec70b2734（原 dd76577 已 amend 为 07ad913ec70b2734…，backup/pre-sanitize-dd76577 保留旧 sha）；现役 ninfer-serve.exe sha256=0A85319C09466A4F4905CE46AAE0143173B68C1FE0E166D958C163CC126CB192、size=691,355,136 B；engine-main 快照 e4defe2（携入 @07ad913）；publish 本地 commit c6a7a10（patch 588 行+PATCHSET count=58 fingerprint=04A0BDF2…）。
+
+**阶段原因**：超池遮蔽从“只有警告”到“可观测”——usage.context 16 字段（verification_status/quality_grade/span/resident/hidden_max|final/mid/structural/excess_restore_max(max)/excess_hidden/budget/restored/dropped/instrument_mismatch/backend_diag）+ 流式 context_status 帧（首 delta 前/5s 或 ≥64 页/final）+ C=1 fail-closed；经四轮交叉审核收敛；U6 判决=frontier 证伪、commit span 范围效应良性、mapped site offset=0、阈值=2；回归 leg A 200 verified、前缀共享超池 200（cache_n=19,987、structural=60、truncated_by_capacity）。
+
+**Δ对基线**：9F21AE87 → 0A85319C（源 07ad913 取代 dd76577 4 处内部措辞 amend）；lineage 封存件 ninfer-serve-0A85319C-20261214.exe（sha 复核 0A85319C）。
+
+**解决结论**：信号通道已上线（仅检测，非腐蚀修复——腐蚀真修复=方案 A/B 未实施，用户已明判“腐蚀未修复”因而本轮不打 tag）；治理基线 rehash 完成（新锚 CA4138790FC7865B65EA167480719DA144B89E06016B21C307F4C3CD3DAA0ED2，gates 干跑 exit 0）；publish 到 STEP 6 本地 commit，推送因网络不可达挂账（origin/engine-main=da053a4 未收 e4defe2；STEP 5 重入 NO-OP 盲区已修复为 rev-list origin/engine-main..HEAD == 0 才 skip push）。
+
+**新发现/挂账**：①网络硬阻塞（直连/代理均 False），待网络恢复后按序补推 engine-main → main → publish 重入至 STEP 7；②E4 重入 STEP 5 NO-OP 盲区（已修，脚本备份 safety_backups/publish_engine_20261215_013435_pre-noop-fix-20261215.ps1）；③腐蚀真修复（方案 A DSH 压缩联动 / 方案 B 页序 invariant）待启动；④28 页异常（hidden−structural）、U8 backend、单发冷超池 invariant 挂账未动。

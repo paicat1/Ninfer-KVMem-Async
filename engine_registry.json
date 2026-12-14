@@ -1,6 +1,16 @@
 [
+{
+    "label": "★★★现役 · 0A85319C（2026-12-14 · schema 信号通道）",
+    "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
+    "tags": ["现役", "0A85319C", "schema信号通道", "usage.context"],
+    "note": "2026-12-14 转正。sha16 0A85319C09466A4F，size=691,355,136 B；source=engine-src 07ad913ec70b2734（dd76577 已 amend 为 07ad913ec70b2734…）；replaced=9F21AE87。验证：L1 leg A 200 verified + 前缀共享超池 200（usage.context 16 字段+context_status 帧+C=1 fail-closed）。",
+    "status": "生产",
+    "added": "2026-12-14",
+    "replaced_by": "",
+    "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"
+  },
   {
-    "label": "★★★现役 · 9F21AE87（20261212 · req#160 scatter 500 根因修复）",
+    "label": "已归档 · 9F21AE87（20261212 · req#160 scatter 500 根因修复）",
     "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
     "tags": [
       "现役",
@@ -9,9 +19,9 @@
       "overlay-staging外提"
     ],
     "note": "2026-12-12 11:24 部署至现役位。sha16 9F21AE87158F7B53，691,359,232 B；含 req#160 根因修复（workspace.h overlay 分配门外提 + text.cpp staging 外提，MTP overlay chunk 边界 off-by-one）。验证：CODE 侧冒烟×2+B1 负对照 207K/23 图 200；TELE 侧暴死会话原条件重放 req#12（312 msgs/media 23/200K，cache 6.2% shared prefix）3m3.0s done，续跑至 prompt 208,076，全程 scatter-shape=0/500=0/WARN=0；交叉审核双侧收敛（构建史 §280）。ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）。旧件 5C976DFB 已封存 engine\\lineage\\ninfer-serve-5C976DFB-pre9F21AE87-20261212.exe。换代链：…→ 5C976DFB（12-11 20:05）→ 9F21AE87（12-12 11:24 起）。",
-    "status": "生产",
+    "status": "已归档",
     "added": "2026-12-12",
-    "replaced_by": "",
+    "replaced_by": "0A85319C",
     "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"
   },
   {

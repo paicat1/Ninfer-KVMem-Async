@@ -159,3 +159,10 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-feat-serve-ring-usage.context-16-C-1-fail-closed.patch` sha256 `c108332d395db2e3944ea8c411334a78720896828604f502bc88c2610acb86dc`
+
+## 追加（publish_engine 20261215_231223）
+
+- 本节起 patches/*.patch 计数 = 59，PATCHSET_FINGERPRINT = `ED1C60FFB1E747710295A503ACC0DAE8A9B10151940BE090436A952E9F05A52F`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-feat-serve-kvmem-ring.patch` sha256 `7ca038d3d9abb5eaf4f482397ed5f49b094907571d8ef41998a385673dc414e1`

@@ -9403,3 +9403,4 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 **解决结论**：信号通道已上线（仅检测，非腐蚀修复——腐蚀真修复=方案 A/B 未实施，用户已明判“腐蚀未修复”因而本轮不打 tag）；治理基线 rehash 完成（新锚 CA4138790FC7865B65EA167480719DA144B89E06016B21C307F4C3CD3DAA0ED2，gates 干跑 exit 0）；publish 到 STEP 6 本地 commit，推送因网络不可达挂账（origin/engine-main=da053a4 未收 e4defe2；STEP 5 重入 NO-OP 盲区已修复为 rev-list origin/engine-main..HEAD == 0 才 skip push）。
 
 **新发现/挂账**：①网络硬阻塞（直连/代理均 False），待网络恢复后按序补推 engine-main → main → publish 重入至 STEP 7；②E4 重入 STEP 5 NO-OP 盲区（已修，脚本备份 safety_backups/publish_engine_20261215_013435_pre-noop-fix-20261215.ps1）；③腐蚀真修复（方案 A DSH 压缩联动 / 方案 B 页序 invariant）待启动；④28 页异常（hidden−structural）、U8 backend、单发冷超池 invariant 挂账未动。
+- 引擎树发布机械化 20261215_231223：line-coder390@1ead1df 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

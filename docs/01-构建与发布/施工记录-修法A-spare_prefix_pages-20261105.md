@@ -113,3 +113,4 @@ if (sequence.lane < max_concurrency && requests[sequence.lane].prefill &&
 - 引擎树发布机械化 20261211_133755：line-coder390@d11d0fe 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261212_124920：line-coder390@87b65b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261215_012951：line-coder390@07ad913 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+- 引擎树发布机械化 20261215_231223：line-coder390@1ead1df 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

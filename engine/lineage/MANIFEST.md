@@ -197,3 +197,4 @@
 > 本注记即「行留文件不在」惯例的台账落点：上述删除范围内 sha 的登记行（含 L84-89 等）全部保留作历史溯源，重建路径 = tag 内 git 短 hash 检出源码 + `build\s6_1208a.bat` 配方。
 - 引擎树发布机械化 20261212_124920：line-coder390@87b65b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261215_012951：line-coder390@07ad913 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+- 引擎树发布机械化 20261215_231223：line-coder390@1ead1df 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

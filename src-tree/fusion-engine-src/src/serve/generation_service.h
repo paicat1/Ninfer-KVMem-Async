@@ -97,6 +97,9 @@ struct GenerationOutcome {
     std::uint32_t retrieve_restored_pages   = 0;
     std::uint32_t retrieve_planned_pages    = 0;
     std::uint32_t excess_restore_max_pages  = 0;
+    std::uint32_t context_pool_pages        = 0;
+    std::uint32_t identity_diff_max         = 0;
+    bool          context_geometry_missing  = false;
     std::uint32_t backend_hidden_max_diag   = 0;
     std::optional<std::string> matched_stop_string;
     std::optional<FirstTokenLogprobsView> first_token_logprobs;

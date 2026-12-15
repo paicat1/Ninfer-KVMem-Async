@@ -694,6 +694,9 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
         outcome.retrieve_restored_pages  = rs.restored_pages;
         outcome.retrieve_planned_pages   = rs.planned_pages;
         outcome.excess_restore_max_pages = rs.deficit_max_pages;
+        outcome.context_pool_pages       = rs.pool_pages;
+        outcome.identity_diff_max        = rs.identity_diff_max;
+        outcome.context_geometry_missing = (rs.span_pages != 0U && rs.pool_pages == 0U);
         outcome.backend_hidden_max_diag  = rs.backend_hidden_max;
     }
     outcome.matched_stop_string = std::move(result.matched_stop_string);

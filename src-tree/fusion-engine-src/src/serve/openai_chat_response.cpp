@@ -38,6 +38,9 @@ struct CompletionUsage {
     std::uint32_t excess_hidden_max        = 0;
     std::uint32_t retrieve_budget_pages    = 0;
     std::uint32_t retrieve_restored_pages  = 0;
+    std::uint32_t retrieve_planned_pages   = 0;
+    std::uint32_t context_pool_pages       = 0;
+    bool context_geometry_missing          = false;
     std::uint32_t backend_hidden_max_diag  = 0;
     std::uint32_t pool_tokens_at_admit     = 0;
     bool instrument_mismatch               = false;
@@ -195,10 +198,13 @@ Json tool_calls_json(const std::vector<ToolCall>& calls, bool include_index) {
 Json usage_json(const CompletionUsage& usage) {
     const int cached_tokens = std::clamp(usage.cached_tokens, 0, usage.prompt_tokens);
     const std::uint32_t structural = usage.context_structural_hidden;
-    // max 口径下 verification_status 的语义 = "全程无恢复亏空"（excess_max==0），
-    //   不宣称"上下文完整"；完整性异常由 instrument_mismatch 兜底（P1-a：mismatch ⇒ unverified）。
-    // P1-a：求值在 mismatch 计算之后。
-    const bool verified = (usage.excess_restore_max == 0) && !usage.instrument_mismatch;
+    // 2026-12-15（四方定稿）：verified = (excess_hidden_max<=2) && !instrument_mismatch && !retrieval_inactive；
+    //   excess_restore_max 降为 restore 质量指标仅展示；structural=span−usable_pool 同源。
+    const bool retrieval_inactive =
+        usage.context_hidden_max > 0U &&
+        (usage.retrieve_budget_pages == 0U || usage.retrieve_planned_pages == 0U);
+    const bool verified = (usage.excess_hidden_max <= 2U) && !usage.instrument_mismatch &&
+                          !retrieval_inactive;
     Json context{
         {"verification_status", verified ? "verified" : "unverified"},
         {"quality_grade", structural > 0 ? "truncated_by_capacity" : "full"},
@@ -214,6 +220,7 @@ Json usage_json(const CompletionUsage& usage) {
         {"dropped_tokens", static_cast<std::uint64_t>(usage.context_hidden_max) * 64U},
         {"retrieve_budget_pages", usage.retrieve_budget_pages},
         {"retrieve_restored_pages", usage.retrieve_restored_pages},
+        {"retrieve_planned_pages", usage.retrieve_planned_pages},
         {"instrument_mismatch", usage.instrument_mismatch},
         {"backend_hidden_max_pages_diag", usage.backend_hidden_max_diag},
     };
@@ -242,28 +249,26 @@ CompletionUsage usage_from(const GenerationOutcome& outcome) {
     usage.context_mid_hidden_final  = outcome.context_mid_hidden_final;
     usage.retrieve_budget_pages     = outcome.retrieve_budget_pages;
     usage.retrieve_restored_pages   = outcome.retrieve_restored_pages;
+    usage.retrieve_planned_pages    = outcome.retrieve_planned_pages;
+    usage.context_pool_pages        = outcome.context_pool_pages;
+    usage.context_geometry_missing  = outcome.context_geometry_missing;
     usage.backend_hidden_max_diag   = outcome.backend_hidden_max_diag;
     usage.pool_tokens_at_admit      = outcome.pool_tokens_at_admit;
     // structural = max(0, span − (pool − sink))；pool 几何缺失时按 0 记并置 instrument_mismatch。
     const std::uint32_t span = outcome.context_span_pages;
-    const std::uint32_t pool_pages = outcome.pool_tokens_at_admit / 64U;
-    if (pool_pages == 0U) {
-        usage.context_structural_hidden = 0;
-        usage.instrument_mismatch       = (span != 0U);
-    } else {
-        // （2026-12-14：三份运行日志实证 hidden=span−pool 精确、sink 页驻留可见）：
-        //   structural = max(0, span − pool)；不再减 sink（旧式偏差恒=sink 页数）。
-        usage.context_structural_hidden = span > pool_pages ? span - pool_pages : 0U;
-        const std::uint32_t hidden = outcome.context_hidden_max;
-        // 取历史最大亏空（max 语义）。
-        usage.excess_restore_max = outcome.excess_restore_max_pages;
-        usage.excess_hidden_max =
-            hidden > usage.context_structural_hidden ? hidden - usage.context_structural_hidden : 0U;
-        // 交叉自检（D4，钉死后 threshold=2）：hidden ≈ structural + excess_restore
-        const std::uint32_t expected = usage.context_structural_hidden + usage.excess_restore_max;
-        const std::uint32_t diff = hidden > expected ? hidden - expected : expected - hidden;
-        usage.instrument_mismatch = diff > 2U;
-    }
+    // 2026-12-15 Part A：structural 的 pool 输入改用 State usable_pages 同源（capacity−lent_pages，实测 lent=0）。
+    //   hidden − structural ≡ usable − resident（可用容量未驻留数；定名待槽级对账）。
+    const std::uint32_t pool_usable = outcome.context_pool_pages;
+    usage.context_structural_hidden =
+        pool_usable != 0U ? (span > pool_usable ? span - pool_usable : 0U) : 0U;
+    const std::uint32_t hidden = outcome.context_hidden_max;
+    usage.excess_restore_max = outcome.excess_restore_max_pages;
+    usage.excess_hidden_max =
+        hidden > usage.context_structural_hidden ? hidden - usage.context_structural_hidden : 0U;
+    // 2026-12-15 口径自洽校验：instrument_mismatch = 逐拍 identity_diff_max > 2（deficit 不入恒等式）；
+    //   池几何缺失（旧语义）保留为 geometry_missing && span != 0。
+    usage.instrument_mismatch = outcome.identity_diff_max > 2U ||
+                                (outcome.context_geometry_missing && span != 0U);
     const auto& th = outcome.thinking;
     usage.thinking_budget_exhausted =
         th.configured_budget.has_value() && th.applied &&

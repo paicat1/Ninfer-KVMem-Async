@@ -1647,11 +1647,13 @@ void ProgramImpl::unbind_sequence_kv(SequenceState& sequence) noexcept {
 // Device (H2D) and re-publish their block-table slots. Returns the retrieved pages that are Device-
 // resident once this returns, which is exactly the set the retrieval mask may select (a page that was
 // already resident also counts, and a failed restore simply drops out).
+thread_local const char* g_restore_break_reason = "none";
 std::vector<std::uint32_t>
 ProgramImpl::restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
                                         const KVAddressSpaceHandle& address,
                                         std::span<const std::uint32_t> logical_pages) {
     std::vector<std::uint32_t> resident;
+    g_restore_break_reason = "none";
     if (!addresses.valid(address) || logical_pages.empty()) { return resident; }
     if (host_kv_extents == nullptr) {
         for (const std::uint32_t page : logical_pages) {
@@ -1743,9 +1745,17 @@ ProgramImpl::restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalK
         // conditions must gate the walk (the old single guard let the underflow below happen).
         // 2026-12-04 fix: reserved-but-unmaterialized pages drive available_pages() to 0 while the
         // pool still holds free runs for this reservation. Only break when no reservation is left.
-        if (pages.physical_pool().free_runs().empty() ||
-            (pages.physical_pool().available_pages() == 0 &&
-             pages.physical_pool().reserved_pages() == 0)) {
+        static const bool kStepDiag = [] {
+            const char* e = std::getenv("NINFER_STEP_IDENTITY_DIAG");
+            return e != nullptr && e[0] == '1';
+        }();
+        if (pages.physical_pool().free_runs().empty()) {
+            if (kStepDiag) { g_restore_break_reason = "free_runs_empty"; }
+            break;
+        }
+        if (pages.physical_pool().available_pages() == 0 &&
+            pages.physical_pool().reserved_pages() == 0) {
+            if (kStepDiag) { g_restore_break_reason = "available_zero_no_reserve"; }
             break;
         }
         const LogicalKVPageHandle seed_logical = addresses.logical_page(address, page);
@@ -2786,6 +2796,29 @@ void install_resident_selection(qwen3_5::PagedKVCache* cache, std::uint32_t span
     // 请求级聚合：text+mapped 唯一事实源，backend 只记 diag max。
     ::ninfer::ring_stats::state().on_mask(which, site, span_pages, resident, hidden, mid_hidden,
                                                  pages.physical_pool().usable_pages());
+    static const bool kStepMaskDiag = [] {
+        const char* e = std::getenv("NINFER_STEP_IDENTITY_DIAG");
+        return e != nullptr && e[0] == '1';
+    }();
+    if (kStepMaskDiag && which != nullptr && site != nullptr && which[0] == 't' && site[0] == 'm') {
+        auto& st = ::ninfer::ring_stats::state();
+        const auto rs = st.snapshot();
+        const std::uint32_t span_u = static_cast<std::uint32_t>(span_pages);
+        const std::uint32_t hidden_u = static_cast<std::uint32_t>(hidden);
+        const std::uint32_t structural_now = span_u > rs.pool_pages ? span_u - rs.pool_pages : 0U;
+        const std::uint32_t deficit_now =
+            rs.planned_pages > rs.restored_pages ? rs.planned_pages - rs.restored_pages : 0U;
+        const std::uint32_t expected_now = structural_now + deficit_now;
+        const std::uint32_t diff_id =
+            hidden_u > expected_now ? hidden_u - expected_now : expected_now - hidden_u;
+        const std::uint32_t resident_u = static_cast<std::uint32_t>(resident);
+        const std::uint32_t usable_minus_resident = rs.pool_pages > resident_u ? rs.pool_pages - resident_u : 0U;
+        std::fprintf(stderr,
+                     "[step-id] seq=%u site=mask which=%s span=%u resident=%u hidden=%u hidden_state_max=%u planned=%u restored=%u budget=%u pool=%u structural_now=%u deficit_now=%u expected=%u diff_id=%u usable_minus_resident=%u\n",
+                     st.bump_diag_seq(), which, span_u, resident_u, hidden_u,
+                     rs.hidden_max, rs.planned_pages, rs.restored_pages, rs.budget_pages, rs.pool_pages,
+                     structural_now, deficit_now, expected_now, diff_id, usable_minus_resident);
+    }
     cache->install_selection(bits);
     // Only a non-zero reading is news: a mask that hides nothing stays silent (no per-step spam).
     if (hidden != 0) {
@@ -3065,6 +3098,16 @@ void ProgramImpl::ensure_ring_room(KVAddressSpaceStore& addresses, LogicalKVPage
         (void)demote_kv_pages_to_host(addresses, pages, address, sink_pages, 0U, preferred,
                                       async_ring, spare_prefix_pages);
         ensure_profile_emit(async_ring != nullptr ? static_cast<std::uint32_t>(async_ring->live) : 0U, need, free_now);
+        static const bool kStepRoomDiagEarly = [] {
+            const char* e = std::getenv("NINFER_STEP_IDENTITY_DIAG");
+            return e != nullptr && e[0] == '1';
+        }();
+        if (kStepRoomDiagEarly) {
+            std::fprintf(stderr,
+                         "[step-id] seq=%u site=ringroom early=1 total=%u mapped=%u need=%u wanted_extra=%u want_free=%u free_now=%u in_flight=%u demand_free=%u target_free=%u freed_cold=0 free_after=%u target2=0 freed_own=0 demoted=0\n",
+                         ::ninfer::ring_stats::state().bump_diag_seq(), total, mapped, need, wanted_extra,
+                         want_free, free_now, in_flight, demand_free, target_free, free_now);
+        }
         return;
     }
     // Cold pages first: inactive addresses are pure cache, so drain them before touching this
@@ -3079,6 +3122,18 @@ void ProgramImpl::ensure_ring_room(KVAddressSpaceStore& addresses, LogicalKVPage
     const std::uint32_t freed_own =
         demote_kv_pages_to_host(addresses, pages, address, sink_pages, target2, preferred,
                                 async_ring, spare_prefix_pages);
+    static const bool kStepRoomDiag = [] {
+        const char* e = std::getenv("NINFER_STEP_IDENTITY_DIAG");
+        return e != nullptr && e[0] == '1';
+    }();
+    if (kStepRoomDiag) {
+        std::fprintf(stderr,
+                     "[step-id] seq=%u site=ringroom early=0 total=%u mapped=%u need=%u wanted_extra=%u want_free=%u free_now=%u in_flight=%u demand_free=%u target_free=%u freed_cold=%u free_after=%u in_flight_after=%u target2=%u freed_own=%u demoted=%u\n",
+                     ::ninfer::ring_stats::state().bump_diag_seq(), total, mapped, need, wanted_extra,
+                     want_free, free_now, in_flight, demand_free, target_free, freed_cold, free_after,
+                     in_flight_after, target2, freed_own,
+                     static_cast<unsigned>(freed_cold + freed_own));
+    }
     if (kEnsureProfile) { t_demote_ms = demote_profile_now_ms() - t_ens0 - t_retire_ms; }
     // LOCAL FIX (B01 ring early verdict): both demotions used to have their return value dropped, so
     // a ring that could free nothing carried on into `ensure_mapped_to_tokens` and failed later --
@@ -3328,6 +3383,47 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
             g_restore_order.size() == preferred.size() ? g_restore_order : preferred;
         const std::vector<std::uint32_t> restored = restore_kv_pages_from_host(
             *text_kv_addresses, *text_kv_pages, sequence.kv->text, restore_order);
+        // P0 measurement (2026-12-15): per-call full page-set dump for coverage accounting.
+        // Read-only, env-gated (default off), written regardless of the dedupe block below.
+        if (const char* pd = std::getenv("NINFER_RING_PAGES_DUMP");
+            pd != nullptr && pd[0] != '\0') {
+            static std::uint64_t dump_seq = 0;
+            ++dump_seq;
+            const std::string base(pd);
+            if (FILE* f = std::fopen((base + ".pages").c_str(), "ab"); f != nullptr) {
+                std::fprintf(f, "# dump=%llu preferred=%zu restored=%zu\n",
+                             static_cast<unsigned long long>(dump_seq), preferred.size(),
+                             restored.size());
+                for (const auto pg : preferred) { std::fprintf(f, "P %u\n", pg); }
+                for (const auto pg : restored) { std::fprintf(f, "R %u\n", pg); }
+                std::fclose(f);
+            }
+        }
+        static const bool kStepRetrieveDiag = [] {
+            const char* e = std::getenv("NINFER_STEP_IDENTITY_DIAG");
+            return e != nullptr && e[0] == '1';
+        }();
+        if (kStepRetrieveDiag) {
+            const auto& kvpool = text_kv_pages->physical_pool();
+            std::uint32_t free_runs_pg = 0U;
+            for (const auto& fr_run : kvpool.free_runs()) { free_runs_pg += fr_run.count; }
+            const std::uint32_t usable_pg = kvpool.usable_pages();
+            const std::uint32_t alloc_pg  = kvpool.allocated_pages();
+            const std::uint32_t resv_pg   = kvpool.reserved_pages();
+            const std::uint32_t free_slots_pg = usable_pg > alloc_pg ? usable_pg - alloc_pg : 0U;
+            const std::uint64_t used64 =
+                static_cast<std::uint64_t>(alloc_pg) + static_cast<std::uint64_t>(resv_pg);
+            const std::uint32_t overcommit_pg =
+                used64 > static_cast<std::uint64_t>(usable_pg)
+                    ? static_cast<std::uint32_t>(used64 - static_cast<std::uint64_t>(usable_pg))
+                    : 0U;
+            std::fprintf(stderr,
+                         "[step-id] seq=%u site=retrieve total=%zu restored=%zu break_reason=%s pool{capacity=%u lent=%u usable=%u reserved_claims=%u allocated=%u available=%u free_runs_pages=%u free_slots_pages=%u overcommit_pages=%u}\n",
+                         ::ninfer::ring_stats::state().bump_diag_seq(), restore_order.size(),
+                         restored.size(), g_restore_break_reason, kvpool.capacity_pages(),
+                         kvpool.lent_pages(), usable_pg, resv_pg, alloc_pg,
+                         kvpool.available_pages(), free_runs_pg, free_slots_pg, overcommit_pg);
+        }
         ring_profile_mark(4);
         // LOCAL DIAGNOSTIC (ring retrieve): `preferred` vs `restored` separates three different
         // worlds that used to look identical from the outside --
@@ -3355,10 +3451,6 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
                 last_restored  = restored.size();
                 last_first     = first_page;
                 last_last      = last_page;
-                ::ninfer::ring_stats::state().on_retrieve_planned(
-                    static_cast<std::uint32_t>(preferred.size()));
-                ::ninfer::ring_stats::state().on_retrieve_restored(
-                    static_cast<std::uint32_t>(restored.size()));
                 std::fprintf(stderr,
                              "[ninfer] ring retrieve: which=text preferred=%zu restored=%zu "
                              "first=%u last=%u\n",
@@ -3384,6 +3476,11 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
                 }
             }
         }
+        // 守卫只守打印；统计钩子每轮无条件写（顺序 planned→restored 不可反）
+        ::ninfer::ring_stats::state().on_retrieve_planned(
+            static_cast<std::uint32_t>(preferred.size()));
+        ::ninfer::ring_stats::state().on_retrieve_restored(
+            static_cast<std::uint32_t>(restored.size()));
         // The mask IS the resident set, so a page that could not be demoted or restored can only be
         // hidden; it can never expose a stale Device slot.
         install_resident_selection(decoder ? &decoder->text_kv : nullptr, text_total,

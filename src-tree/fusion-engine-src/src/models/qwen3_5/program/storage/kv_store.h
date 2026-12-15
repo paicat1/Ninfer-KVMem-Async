@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <optional>
@@ -1595,11 +1596,28 @@ public:
             .full_pages   = frontier / page_size,
             .tail_columns = frontier % page_size,
         };
+        const bool diag_on = [] { const char* e = std::getenv("NINFER_SNAPSHOT_ORDER_DIAG"); return e && e[0] == '1'; }();
+        bool diverged = false;
         bool mutable_full_seen = false;
         for (std::uint32_t page = 0; page < shape.full_pages; ++page) {
             const LogicalKVPageHandle logical = membership(source, page);
             const std::uint32_t references    = pages_->address_references(logical);
             const std::uint8_t writers        = pages_->writer_references(logical);
+            if (diag_on && !diverged) {
+                const bool can_pin_d = pages_->can_pin_source(logical);
+                const bool bad_order = (writers == 0) && (mutable_full_seen || !can_pin_d);
+                const bool bad_stable = !pages_->device_resident(logical) || references == 0 ||
+                    pages_->committed_columns(logical) < page_size ||
+                    !pages_->can_retain_reference(logical, false);
+                if (bad_order || bad_stable) {
+                    std::fprintf(stderr,
+                                 "[snapshot-order] page=%u scanned=%u writers=%u references=%u mutable_full_seen=%d can_pin_source=%d bad_order=%d bad_stable=%d\n",
+                                 page, shape.full_pages, (unsigned)writers, (unsigned)references,
+                                 mutable_full_seen ? 1 : 0, can_pin_d ? 1 : 0, bad_order ? 1 : 0,
+                                 bad_stable ? 1 : 0);
+                    diverged = true;
+                }
+            }
             if (!pages_->device_resident(logical) || references == 0 ||
                 pages_->committed_columns(logical) < page_size ||
                 !pages_->can_retain_reference(logical, false)) {
@@ -1618,6 +1636,9 @@ public:
             if (references == 1) { ++shape.unique_full_pages; }
         }
 
+        if (diag_on && !diverged) {
+            std::fprintf(stderr, "[snapshot-order] scanned=%u diverged=0\n", shape.full_pages);
+        }
         if (shape.tail_columns != 0) {
             const LogicalKVPageHandle tail = membership(source, shape.full_pages);
             if (!pages_->device_resident(tail) || pages_->writer_references(tail) != 1 ||

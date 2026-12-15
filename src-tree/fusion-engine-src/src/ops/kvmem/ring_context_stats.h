@@ -22,6 +22,7 @@ struct Snapshot {
     std::uint32_t planned_pages       = 0;
     std::uint32_t deficit_max_pages   = 0;
     std::uint32_t pool_pages          = 0;
+    std::uint32_t identity_diff_max   = 0;
 };
 
 struct State {
@@ -37,6 +38,8 @@ struct State {
     std::atomic<std::uint32_t> planned{0};
     std::atomic<std::uint32_t> deficit_max{0};
     std::atomic<std::uint32_t> pool{0};
+    std::atomic<std::uint32_t> diag_seq{0};
+    std::atomic<std::uint32_t> identity_diff_max{0};
 
     void reset() noexcept {
         span.store(0, std::memory_order_relaxed);
@@ -51,6 +54,12 @@ struct State {
         planned.store(0, std::memory_order_relaxed);
         deficit_max.store(0, std::memory_order_relaxed);
         pool.store(0, std::memory_order_relaxed);
+        diag_seq.store(0, std::memory_order_relaxed);
+        identity_diff_max.store(0, std::memory_order_relaxed);
+    }
+
+    std::uint32_t bump_diag_seq() noexcept {
+        return diag_seq.fetch_add(1, std::memory_order_relaxed) + 1U;
     }
 
     // text + site=mapped only（schema 唯一事实源）；backend 只记 diag max。
@@ -79,6 +88,14 @@ struct State {
         }
         if (mid_hidden_p > mid_max.load(std::memory_order_relaxed)) {
             mid_max.store(mid_hidden_p, std::memory_order_relaxed);
+        }
+        const std::uint32_t structural_now = span_p > pool_usable_p ? span_p - pool_usable_p : 0U;
+        const std::uint32_t cap_now        = span_p < pool_usable_p ? span_p : pool_usable_p;
+        const std::uint32_t unfilled_now   = cap_now > resident_p ? cap_now - resident_p : 0U;
+        const std::uint32_t expected_now   = structural_now + unfilled_now;
+        const std::uint32_t d_id = hidden_p > expected_now ? hidden_p - expected_now : expected_now - hidden_p;
+        if (d_id > identity_diff_max.load(std::memory_order_relaxed)) {
+            identity_diff_max.store(d_id, std::memory_order_relaxed);
         }
     }
 
@@ -117,6 +134,7 @@ struct State {
         const std::uint32_t hist = deficit_max.load(std::memory_order_relaxed);
         s.deficit_max_pages = cur_deficit > hist ? cur_deficit : hist;
         s.pool_pages         = pool.load(std::memory_order_relaxed);
+        s.identity_diff_max  = identity_diff_max.load(std::memory_order_relaxed);
         return s;
     }
 };

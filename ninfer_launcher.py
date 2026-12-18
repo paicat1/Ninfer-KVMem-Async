@@ -337,7 +337,7 @@ MODEL_BUNDLES = {
                             "prose 137.7 / conv 131.5 tok/s（接受率 57 / — / 38%）。"
                             "注意：SWIFT DF2 同池 90,112 的 struct 是 196.7，本档并非最快；"
                             "旧 66-token 单题的 202.6 不可横比。"},
-    "q2lynn": {"kv": "rk8v4",    "kvcap": "80k",   "graph": "64",  "vision": "overlay",
+    "q2lynn": {"kv": "rk8v4",    "kvcap": "84k",   "graph": "64",  "vision": "overlay",
                "arith": "on",   # 86,016 的实测口径即 arith=on；无 arith 时上限止步 96,304
                "note": "冻结基准（不再作为默认主力）；2026-11-07 现行口径：arith=on 上限 86,016（实测 READY slack 63.5；90,112 FATAL）；无 arith 的旧上限 58,368（2026-10-30 独显口径）仅作历史参考"},
     "swift":  {"kv": "rk8v4",    "kvcap": "115.2k", "graph": "64",  "vision": "overlay",
@@ -415,12 +415,12 @@ KV_POOL_TOKENS_FALLBACK = 115200
 # 2026-11-14 修：以下三项经 7 次实测（evidence/repro/kv_window_matrix_28k_80k.md）确认有误
 #   WINDOW 32768 → 工作窗口只有 512 块；RETRIEVE 8192 → 52K prompt prefill 只剩 141；
 #   SCORE_BUDGET 此前根本没注入，引擎自带 32768 默认，同样锁在 512 块。
-#   现在 WINDOW 由 kvwindow 维度覆盖，SCORE_BUDGET 恒 ≥ 131072，RETRIEVE 由 retrieve 维度决定（当前默认 34,560）。
+#   现在 WINDOW 由 kvwindow 维度覆盖，SCORE_BUDGET 恒 ≥ 262144，RETRIEVE 由 retrieve 维度决定（当前默认 34,560）。
 #   2026-12-11（路线2 生产档 + RET 转正）：默认 = 115.2k 池 / 122,880 窗口 / 34,560 检索（= PRESET ②）；
 #   2026-11-27 的 120,000 保留为「120k」档（池更小时压力区封顶更早）。
 KV_ENV = {
     "NINFER_KV_WINDOW":          "122880",    # 生产默认（115.2k 池 / 122,880 窗口）；GUI 由 kvwindow 维度覆盖
-    "NINFER_KV_SINK":            "5120",
+    "NINFER_KV_SINK":            "14400",   # 2026-12-19：对齐 12-17/18 生产姿态（原 5120）
     # 本表的值只在"不经 GUI 的直载路径"生效——GUI 路径由 env_for_launch 的维度覆盖，
     #   默认档见 DEFAULTS["kvwindow"] / DEFAULTS["retrieve"]。
     #   池 1,800 页前提下：非压力份额 = 1,800×60% = 1,080 页；压力区 = 1,800−80 = 1,720 页；
@@ -430,7 +430,8 @@ KV_ENV = {
     "NINFER_C7_LAZY_POOL_BLOCKS": "1800",
     # 生产档 ② 另显式写 OVERPOOL_TOKENS=230400；引擎默认即 230400（2026-12-09 L3/csd224
     #   日志 `overpool_tokens=230400`），故默认路径不写等价。CONSUME_OFF/SKIP_SYNC 空 = 不设。
-    "NINFER_TERNARY_KVMEM_SCORE_BUDGET": "131072",   # 原缺省（引擎默认 32768 → 512 块）
+    "NINFER_TERNARY_KVMEM_SCORE_BUDGET": "262144",   # 2026-12-19：对齐 R1/R2 值（原 131072；引擎默认 32768 → 512 块）
+    "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",   # 2026-12-19：对齐 R1/R2 值（显式写入；引擎默认亦 230400）
     "NINFER_KV_RING":            "1",   # 已空转（B30 后源码零 getenv）；保留仅作历史兼容
     "NINFER_HOST_PAGEABLE":      "1",
     "NINFER_KV_REUSE_HOSTBACKED": "1",
@@ -932,9 +933,9 @@ DIMENSIONS_MAP = {key: table for key, _label, table in DIMENSIONS}  # 联动用�
 #   池 1,800 页（115,200）落在 WDDM 快带。DFlash2 d5 @80k（struct 196.7）保留为 PRESET ① 速度基线。
 #   历史：2026-11-14 默认曾是 SWIFT + d5 @80k（六臂同池速度最高）；2026-12-09 按路线2 改生产档。
 DEFAULTS = {
-    "model": "swift",
+    "model": "q2lynn",
     "channel": "auto",   # 2026-11-07：默认自动检测显示通道（igpu/dgpu 手动声明）
-    "spec": "k3", "kv": "rk8v4",    "ctx": "256k", "kvcap": "115.2k", "hostkv": "16384",
+    "spec": "k3", "kv": "rk8v4",    "ctx": "256k", "kvcap": "84k", "hostkv": "16384",
     "kvwindow": "120k",   # 2026-12-09：生产档窗口 122,880（允许 > 池；L3/csd224 已实测）
     "retrieve": "34.5k",  # 2026-12-11 转正：34,560 token = 540 页/轮；五臂召回 + rows 三点对照背书（旧 122880 保留为对照档）
     "privcont": "1",      # 2026-11-14：私有续接只留 1 条，旧会话废块立即让位（引擎默认 2）
@@ -1078,9 +1079,9 @@ PRESET_PROFILES = {
         vision="overlay", spec="k3", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
-    "⑤ Coder390 · MTP k3（80k · struct 149.5）": dict(
-        DEFAULTS, model="q2lynn", kv="rk8v4", kvcap="80k", graph="64",
-        kvwindow="auto", retrieve="120k",
+    "⑤ Coder390 · MTP k3（84k · 实机口径）": dict(
+        DEFAULTS, model="q2lynn", kv="rk8v4", kvcap="84k", graph="64",
+        kvwindow="120k", retrieve="34.5k",
         vision="overlay", spec="k3", think="high", tb="16000", hemostat="on",
         reqlog="off", arith="on", **{"async": "on"}
     ),
@@ -1128,7 +1129,7 @@ PRESET_ENV = {
     },
     "③ GSQ · DFlash2 d5（80k · struct 183.7）":              {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
     "④ GSQ · MTP k3（大池 120k · struct 141.6）":            {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
-    "⑤ Coder390 · MTP k3（80k · struct 149.5）":             {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
+    "⑤ Coder390 · MTP k3（84k · 实机口径）":             {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
     "⑥ Coder390 · DFlash2 d5（池仅 40k · struct 140.6）":    {"NINFER_ASYNC_DEMOTE_DEPTH": "2"},
     # 2026-10-19 注：DEPTH 已是 GUI 独立维度（"异步深度(批)"，默认 2）。经 env_for_launch 时 combo
     # 后于本表注入 ⇒ GUI 选择覆盖上表；本表仅在"不经 GUI 的 preset 直载路径"上兜底为 2。
@@ -1630,7 +1631,7 @@ def _kvwindow_env(combo):
     """按 kvwindow 维度推导 window / score_budget / retrieve 三件套（2026-11-14）。
 
     auto = 池容量（上限 131072）；显式档 = 该档值。
-    score_budget 恒 >= 131072（预算大于窗口无害，实际受池页数限制）。
+    score_budget 恒 >= 262144（预算大于窗口无害，实际受池页数限制）。
     retrieve = min(65536, max(8192, win//2))，实测 52K prompt 下 32768 比 8192 快 63%。
     """
     key = str((combo or {}).get("kvwindow", "auto"))
@@ -1659,7 +1660,7 @@ def _kvwindow_env(combo):
 
     return {
         "NINFER_KV_WINDOW": win,
-        "NINFER_TERNARY_KVMEM_SCORE_BUDGET": max(win, 131072),
+        "NINFER_TERNARY_KVMEM_SCORE_BUDGET": max(win, 262144),
         "NINFER_KV_RETRIEVE": int(_ret_tokens),
         # 2026-11-15：预算 = min(RETRIEVE, pool * SHARE%)；2026-11-27 起压力区再放宽为
         #   min(RETRIEVE, pool − sink − slack)，slack=0。生产档池 1,800 页 / SHARE 60% ⇒ 非压力 1,080；
@@ -2079,7 +2080,7 @@ class LauncherApp:
                     "核显通道 / graph64+arith），括号里是 struct（代码/JSON）负载的 decode：\n"
                     "① SWIFT+DFlash2 d5 @80k = 196.7（**同池速度基线**）；② SWIFT+MTP k3 @115.2k = 161.4（**★默认生产**，224K 十二码 12/12）；\n"
                     "③ GSQ+DFlash2 d5 @80k = 183.7；④ GSQ+MTP k3 @120k = 141.6；\n"
-                    "⑤ Coder390+MTP k3 @80k = 149.5；⑥ Coder390+DFlash2 d5 @40,960 = 140.6。\n"
+                    "⑤ Coder390+MTP k3 @84k（实机口径）；⑥ Coder390+DFlash2 d5 @40,960 = 140.6。\n"
                     "**同一模型的两个头是取舍不是升级**：DFlash2 多占 1.38 GiB，池少 30–50%，但同池快 20–35%。\n"
                     "其余参数请在下方维度区自行设置。")
         self.preset_var = tk.StringVar()

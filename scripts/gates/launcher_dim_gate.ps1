@@ -23,6 +23,24 @@ if (-not (Test-Path -LiteralPath $Launcher)) {
     exit 2
 }
 
+# ---- 0) 启动器参数对账门（2026-12-19 用户令：更新启动器必须按规则，不按规则即截断；《启动器规则》第六节）----
+$auditPy = Join-Path $root 'scripts\launcher_param_audit.py'
+$audPassLine = ''
+if (Test-Path -LiteralPath $auditPy) {
+    $__oe = $null; try { $__oe = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
+    $audOut = @(& python -X utf8 $auditPy --launcher $Launcher 2>&1)
+    try { if ($__oe) { [Console]::OutputEncoding = $__oe } } catch {}
+    if ($LASTEXITCODE -ne 0) {
+        $audOut | ForEach-Object { Write-Output $_ }
+        Write-Output 'BLOCKED[launcher-params]: 启动器默认/预设与实机基线不一致（《启动器规则》第六节）——先改对 1.1 真源再 commit'
+        exit 5
+    }
+    $audPassLine = [string]($audOut | Select-Object -Last 1)
+} else {
+    Write-Output 'BLOCKED[launcher-params]: 缺 scripts\launcher_param_audit.py（对账门不可用，fail-closed）'
+    exit 5
+}
+
 $lines = Get-Content -LiteralPath $Launcher -Encoding UTF8
 
 # ---- 1) 取 DIMENSIONS 的 key（("key", "label", TABLE), 形式）----
@@ -106,6 +124,8 @@ if ($missTip.Count -gt 0) {
 
 if ($fail -eq 1) { exit 5 }
 
-Write-Output ("PASS[launcher-dim]: DIMENSIONS {0} 项 · 面板 {1} 项 · 全对齐（提示缺失 {2} 项）" -f `
-    $dimKeys.Count, $panelKeys.Count, $missTip.Count)
+$audTail = ""
+if ($audPassLine) { $audTail = " · " + $audPassLine }
+Write-Output ("PASS[launcher-dim]: DIMENSIONS {0} 项 · 面板 {1} 项 · 全对齐（提示缺失 {2} 项）{3}" -f `
+    $dimKeys.Count, $panelKeys.Count, $missTip.Count, $audTail)
 exit 0

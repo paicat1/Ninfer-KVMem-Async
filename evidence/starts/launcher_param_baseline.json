@@ -1,0 +1,59 @@
+{
+  "_doc": "启动器参数基线（launcher_param_audit.py / launcher_dim_gate.ps1 的判据）：由最近一次权威实机起服 start_ledger 条目采样；改基线=换口径，须按《启动器规则》第六节同批改本文件并写明",
+  "_updated": "2026-12-19",
+  "source": "fixdsh4",
+  "source_ts": "2026-12-18 07:19:54",
+  "source_exe_sha16": "9A63141208D3F2E1",
+  "preset": "⑤ Coder390 · MTP k3（84k · 实机口径）",
+  "argv": {
+    "--port": "8094",
+    "--host-kv-mib": "16384",
+    "--prefill-chunk": "512",
+    "--max-shared-prefixes": "1",
+    "--default-max-tokens": "32768",
+    "--default-reasoning-effort": "high",
+    "--top-p": "0.9",
+    "--max-private-continuations": "1",
+    "--top-k": "20",
+    "--host": "127.0.0.1",
+    "--spec": "mtp",
+    "--max-concurrency": "1",
+    "--vision-residency": "overlay",
+    "--kv-capacity": "86016",
+    "--kv-dtype": "rk8v4",
+    "--model-id": "qwen3.8-27b-coder390",
+    "--presence-penalty": "0",
+    "--max-context": "262144",
+    "--temperature": "0.7",
+    "--draft-tokens": "3",
+    "--cuda-graph-allowance-mib": "64",
+    "--default-thinking-budget": "16000"
+  },
+  "flags": [
+    "--vision",
+    "--recover-invariant-failures",
+    "--wddm-budget-arithmetic-only"
+  ],
+  "env": {
+    "NINFER_ASYNC_DEMOTE": "1",
+    "NINFER_KV_RING": "1",
+    "NINFER_KV_REUSE_HOSTBACKED": "1",
+    "NINFER_C7_LAZY_POOL_BLOCKS": "1344",
+    "NINFER_KV_SINK": "14400",
+    "NINFER_TERNARY_KVMEM_SCORE": "1",
+    "NINFER_KV_WINDOW": "122880",
+    "SERVE_TEE_LOG_MODE": "full",
+    "NINFER_KV_RETRIEVE": "34560",
+    "NINFER_HOST_PAGEABLE": "1",
+    "NINFER_TERNARY_KVMEM_SCORE_BUDGET": "262144",
+    "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS": "230400",
+    "NINFER_KV_RETRIEVE_SHARE": "60",
+    "NINFER_ASYNC_DEMOTE_DEPTH": "2",
+    "NINFER_C7_LAZY_SCORE": "1",
+    "NINFER_DEMOTE_PROFILE": ""
+  },
+  "env_not_compared": [
+    "SERVE_TEE_LOG_MODE"
+  ],
+  "env_not_compared_reason": "env_for_launch 不注入该键（_launch 按日志档 combo 写 slim/full）；实机基线为 full，起服前在启动器把日志档选「全部」"
+}

@@ -182,6 +182,20 @@ inline std::uint64_t kvmem_score_consumed_seq() noexcept {
 
 inline void kvmem_score_clear_selection() noexcept { kvmem_score_probe().kept.clear(); }
 
+// fixbatch S1/W1 (manifest v2.5 X1): called once per request at admission (prefill.cpp
+// start_sequence). Discards any pending score left by a previous request (e.g. cancelled/failed
+// before its aligned consume), aligns the issued/consumed counters so the next request's
+// owned_fresh can only see its own issue, and resets all published-selection state to clean.
+// Deliberately does NOT touch ring_keep/ring_scored_mapped (hysteresis belongs to context.cpp).
+inline void kvmem_score_drop_stale() noexcept {
+    KvMemScoreProbe& p = kvmem_score_probe();
+    p.consumed_seq = p.issued_seq;
+    p.pending_n_blocks = 0;
+    p.pending_q_used = 0;
+    p.scored_n_blocks = 0;
+    p.kept.clear();
+}
+
 inline const std::vector<std::int32_t>& kvmem_score_selected_blocks() noexcept {
     return kvmem_score_probe().kept;
 }
@@ -612,6 +626,13 @@ inline void kvmem_score_consume(const char* label, std::int32_t query_tokens,
     scfg.recent_blocks = recent_tokens / p.block_tokens;
     const KvMemSelectResult sel = ops::kvmem_select_blocks(scfg, p.score_host.data(), 0);
     p.kept = sel.kept;
+    // fixbatch S1/P1: publish the score provenance for the content path. Empty selection
+    // publishes 0 so scored>0 implies kept non-empty. The single valid content-path condition
+    // remains (!kept.empty() && scored>0 && !scores.empty()); scored>0 alone never means a
+    // usable selection. (clear_selection can still leave the declared legal mix kept=empty/
+    // scored>0; the gate's short-circuit order protects it.)
+    p.scored_n_blocks = sel.kept.empty() ? 0 : nb;
+    if (!sel.kept.empty()) { p.scored_last_chunk = true; }   // optional, no readers in tree
     std::fprintf(stderr, "kvmem_score: MODE consume_off=%d skip_sync=%d overpool_tokens=%lld n_blocks=%d",
                  kvmem_score_consume_off() ? 1 : 0, kvmem_score_skip_sync() ? 1 : 0,
                  kvmem_score_overpool_tokens(), p.n_blocks);

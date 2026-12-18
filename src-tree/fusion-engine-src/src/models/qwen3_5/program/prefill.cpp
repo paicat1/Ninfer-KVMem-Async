@@ -242,6 +242,14 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                                (request_plan.summary.effective_output_tokens == 0
                                     ? 0U
                                     : request_plan.summary.effective_output_tokens - 1U));
+    // fixbatch S1/P1-P2 (admission, exactly once per request): the scoring probe is process-wide
+    // (single-concurrency contract, startup.cpp:1279). Reset the request flag defensively, drop
+    // any pending score left by a previous request and align counters BEFORE capturing this
+    // request's baseline; then owned_fresh can only observe an issue produced by THIS request.
+    // Do not move this into advance_prefill() (it is called per prefill unit).
+    sequence.ring_align_pending = false;
+    ops::detail::kvmem_score_drop_stale();
+    sequence.ring_issue_base = ops::detail::kvmem_score_issued_seq();
     try {
         const std::uint32_t state_slots = request_plan.demand.active_entitlement.device.state_slots;
         const bool preserving_source =
@@ -421,6 +429,24 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                      kv_pages_for_frontier(*transaction.text_activation_frontier))) {
                 text_kv_addresses->destructive_truncate_inactive(
                     sequence.kv->text, *transaction.text_activation_frontier);
+                // fixbatch round11: text ring clamp after truncation (same form as F11 materialization.cpp:737-753)
+                {
+                    const std::uint32_t text_pages =
+                        kv_pages_for_frontier(*transaction.text_activation_frontier);
+                    sequence.ring_keep.erase(
+                        std::remove_if(sequence.ring_keep.begin(), sequence.ring_keep.end(),
+                                       [&](std::uint32_t page) { return page >= text_pages; }),
+                        sequence.ring_keep.end());
+                    sequence.ring_restore_order.erase(
+                        std::remove_if(sequence.ring_restore_order.begin(),
+                                       sequence.ring_restore_order.end(),
+                                       [&](std::uint32_t page) { return page >= text_pages; }),
+                        sequence.ring_restore_order.end());
+                    if (sequence.ring_scored_mapped > text_pages) {
+                        sequence.ring_scored_mapped = text_pages;
+                    }
+                    if (sequence.ring_keep.empty()) { sequence.ring_order_valid = false; }
+                }
             }
             if (!backend_prefix_fork && transaction.backend_activation_frontier &&
                 sequence.kv->backend &&
@@ -1365,6 +1391,12 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 staged.mtp_bridge = MtpBridgeMode::None;
             }
         }
+
+        // fixbatch S1/P2: prompt is complete and fully mapped (ordinary and zero-suffix paths both
+        // converge here, before the PrefillStepResult{complete=true} return below). Arm the
+        // one-time aligned reselect for the first decode mapping of this request. Partial/capture
+        // returns above never reach this line.
+        sequence.ring_align_pending = true;
 
         copy_round_token();
         std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> initial_drafts{};

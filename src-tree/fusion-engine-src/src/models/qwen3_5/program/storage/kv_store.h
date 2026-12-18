@@ -1580,8 +1580,21 @@ public:
     }
 
     [[nodiscard]] KVActiveSnapshotShape active_snapshot_shape(KVAddressSpaceHandle source_handle,
-                                                              std::uint32_t frontier) const {
+                                                              std::uint32_t frontier,
+                                                              const char* tag = "") const {
         const Address& source = require_active(source_handle);
+        const bool diag_on = [] { const char* e = std::getenv("NINFER_SNAPSHOT_ORDER_DIAG"); return e && e[0] == '1'; }();
+        if (diag_on) {
+            std::fprintf(stderr,
+                         "[snapshot-order-enter] tag=%s store=%p src=%u gen=%u frontier=%u committed=%u "
+                         "required=%u full_pages=%u tail=%u page_count=%u entitlement=%u\n",
+                         tag != nullptr ? tag : "", static_cast<const void*>(this),
+                         source_handle.index_, source_handle.generation_, frontier,
+                         source.committed_frontier, pages_for_tokens(frontier),
+                         frontier / static_cast<std::uint32_t>(kPagedKVPageSize),
+                         frontier % static_cast<std::uint32_t>(kPagedKVPageSize),
+                         source.page_count, entitlement(source));
+        }
         if (frontier == 0 || frontier != source.committed_frontier) {
             throw std::logic_error("active KV snapshot frontier is invalid");
         }
@@ -1596,7 +1609,6 @@ public:
             .full_pages   = frontier / page_size,
             .tail_columns = frontier % page_size,
         };
-        const bool diag_on = [] { const char* e = std::getenv("NINFER_SNAPSHOT_ORDER_DIAG"); return e && e[0] == '1'; }();
         bool diverged = false;
         bool mutable_full_seen = false;
         for (std::uint32_t page = 0; page < shape.full_pages; ++page) {
@@ -1605,16 +1617,26 @@ public:
             const std::uint8_t writers        = pages_->writer_references(logical);
             if (diag_on && !diverged) {
                 const bool can_pin_d = pages_->can_pin_source(logical);
+                const bool can_pin_active = pages_->can_pin_active_source(logical);
                 const bool bad_order = (writers == 0) && (mutable_full_seen || !can_pin_d);
                 const bool bad_stable = !pages_->device_resident(logical) || references == 0 ||
                     pages_->committed_columns(logical) < page_size ||
                     !pages_->can_retain_reference(logical, false);
-                if (bad_order || bad_stable) {
+                const bool bad_owner =
+                    writers != 0 && !(writers == 1 && references == 1 && can_pin_active);
+                if (bad_order || bad_stable || bad_owner) {
                     std::fprintf(stderr,
-                                 "[snapshot-order] page=%u scanned=%u writers=%u references=%u mutable_full_seen=%d can_pin_source=%d bad_order=%d bad_stable=%d\n",
+                                 "[snapshot-order] page=%u scanned=%u writers=%u references=%u "
+                                 "mutable_full_seen=%d can_pin_source=%d can_pin_active=%d "
+                                 "device_resident=%d source_pins=%u committed_cols=%u "
+                                 "bad_order=%d bad_stable=%d bad_owner=%d\n",
                                  page, shape.full_pages, (unsigned)writers, (unsigned)references,
-                                 mutable_full_seen ? 1 : 0, can_pin_d ? 1 : 0, bad_order ? 1 : 0,
-                                 bad_stable ? 1 : 0);
+                                 mutable_full_seen ? 1 : 0, can_pin_d ? 1 : 0,
+                                 can_pin_active ? 1 : 0,
+                                 pages_->device_resident(logical) ? 1 : 0,
+                                 pages_->source_pins(logical),
+                                 pages_->committed_columns(logical), bad_order ? 1 : 0,
+                                 bad_stable ? 1 : 0, bad_owner ? 1 : 0);
                     diverged = true;
                 }
             }
@@ -1662,7 +1684,7 @@ public:
             frontier != source.committed_frontier) {
             throw std::logic_error("active KV snapshot endpoints are invalid");
         }
-        const KVActiveSnapshotShape shape     = active_snapshot_shape(source_handle, frontier);
+        const KVActiveSnapshotShape shape     = active_snapshot_shape(source_handle, frontier, "prepare");
         const std::uint32_t required_pages    = pages_for_tokens(frontier);
         const std::uint32_t entitlement_pages = entitlement(source);
         if (source.page_count != required_pages) {
@@ -1718,7 +1740,7 @@ public:
         Address& source      = require_active(snapshot.source_);
         Address& destination = require(snapshot.destination_);
         const KVActiveSnapshotShape shape =
-            active_snapshot_shape(snapshot.source_, snapshot.frontier_);
+            active_snapshot_shape(snapshot.source_, snapshot.frontier_, "commit");
         const std::uint32_t required_pages  = pages_for_tokens(snapshot.frontier_);
         const std::uint32_t expected_growth = snapshot.entitlement_ - required_pages;
         if (shape != snapshot.shape_ || !source.row || !source.reservation.valid() ||

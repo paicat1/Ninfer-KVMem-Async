@@ -734,6 +734,23 @@ void ProgramImpl::prepare_consumed_source(MaterializationTransaction& transactio
         }
         target.addresses->set_checkpoint_requirement(target.address, target.frontier);
     }
+    // fixbatch F11 (2026-12-18): the source bundle was just truncated to reuse_base; drop cached
+    // ring pages that are now outside the shrunken mapping (source hygiene; not the req#26 guard).
+    {
+        const std::uint32_t source_text_pages = kv_pages_for_frontier(details.reuse_base);
+        source.ring_keep.erase(
+            std::remove_if(source.ring_keep.begin(), source.ring_keep.end(),
+                           [&](std::uint32_t page) { return page >= source_text_pages; }),
+            source.ring_keep.end());
+        source.ring_restore_order.erase(
+            std::remove_if(source.ring_restore_order.begin(), source.ring_restore_order.end(),
+                           [&](std::uint32_t page) { return page >= source_text_pages; }),
+            source.ring_restore_order.end());
+        if (source.ring_scored_mapped > source_text_pages) {
+            source.ring_scored_mapped = source_text_pages;
+        }
+        if (source.ring_keep.empty()) { source.ring_order_valid = false; }
+    }
     source.text_kv_valid = details.reuse_base;
     if (speculative_backend == SpeculativeBackend::Mtp) {
         source.mtp_kv_valid = backend_frontier_at(speculative_backend, details.reuse_base);

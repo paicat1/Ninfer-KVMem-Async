@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -221,13 +222,14 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
         if (!sequence.kv) { throw std::logic_error("capture source has no KV bundle"); }
         try {
             text_snapshot_shape =
-                text_kv_addresses->active_snapshot_shape(sequence.kv->text, sequence.text_kv_valid);
+                text_kv_addresses->active_snapshot_shape(sequence.kv->text, sequence.text_kv_valid,
+                                                         "assess-text");
             added.device.main_kv_pages = text_snapshot_shape->copied_pages();
 
             if (sequence.kv->backend) {
                 const std::uint32_t backend_frontier = backend_kv_valid(sequence);
                 backend_snapshot_shape               = backend_kv_addresses->active_snapshot_shape(
-                    *sequence.kv->backend, backend_frontier);
+                    *sequence.kv->backend, backend_frontier, "assess-backend");
                 added.device.backend_kv_pages = backend_snapshot_shape->copied_pages();
             }
             active_removed = active_snapshot_shared_resources(sequence);
@@ -237,6 +239,12 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
             if (std::string(error.what()).find("active KV snapshot full page is not stable") ==
                 std::string::npos) {
                 throw;
+            }
+            if (const char* e = std::getenv("NINFER_SNAPSHOT_ORDER_DIAG");
+                e != nullptr && e[0] == '1') {
+                std::fprintf(stderr,
+                             "[snapshot-order-skip] capture skipped: active KV snapshot full page is "
+                             "not stable\n");
             }
             assessment.publishes_shared  = false;
             assessment.publishes_private = false;
@@ -841,13 +849,15 @@ bool ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
         };
         drain_other_for(*text_kv_addresses, *text_kv_pages, sequence.kv->text,
                         text_kv_addresses->active_snapshot_shape(sequence.kv->text,
-                                                                 sequence.text_kv_valid)
+                                                                 sequence.text_kv_valid,
+                                                                 "room-text")
                             .copied_pages());
         if (sequence.kv->backend) {
             drain_other_for(*backend_kv_addresses, *backend_kv_pages, *sequence.kv->backend,
                             backend_kv_addresses
                                 ->active_snapshot_shape(*sequence.kv->backend,
-                                                        backend_kv_valid(sequence))
+                                                        backend_kv_valid(sequence),
+                                                        "room-backend")
                                 .copied_pages());
         }
         transaction.active_text_destination = text_kv_addresses->create_inactive();

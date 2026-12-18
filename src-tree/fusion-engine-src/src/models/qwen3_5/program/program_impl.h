@@ -458,8 +458,18 @@ struct SequenceState {
     // previous mapping call. Pages kept here are spared from demotion while resident (no restore
     // needed) but are NOT restored once gone; the set is refreshed every call that rescores.
     std::vector<std::uint32_t> ring_keep;
+    // fixbatch F6 (2026-12-18): restore order selected together with ring_keep (score order before
+    // the ascending sort); trusted only while ring_order_valid is true. Paired with ring_keep at
+    // every update/clear site so a stale score order can never outlive its selection.
+    std::vector<std::uint32_t> ring_restore_order;
+    bool ring_order_valid = false;
     // Mapped text pages at the last rescore; rescoring only happens when this changes.
     std::uint32_t ring_scored_mapped      = 0;
+    // fixbatch S1/P2: request-scoped aligned-reselect flag (set once at prompt completion,
+    // cleared at the first ensure after admission/at retirement). ring_issue_base captures
+    // issued_seq at admission so owned_fresh cannot consume a previous request's stale pending.
+    bool ring_align_pending = false;
+    std::uint64_t ring_issue_base = 0;
     std::uint32_t dflash_context_frontier = 0;
     std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> mtp_drafts{};
     std::uint32_t mtp_draft_count = 0;
@@ -1726,7 +1736,8 @@ private:
     [[nodiscard]] std::vector<std::uint32_t> select_retrieval_pages(const SequenceState& sequence,
                                                                     std::uint32_t begin,
                                                                     std::uint32_t end,
-                                                                    std::uint32_t budget) const;
+                                                                    std::uint32_t budget,
+                                                                    std::vector<std::uint32_t>* restore_order) const;
     // LOCAL PROTOTYPE (KVMem-style ring retrieval): bring the selected Host-resident pages back onto
     // the Device (H2D) and re-publish their block-table slots. Returns the pages actually restored.
     [[nodiscard]] std::vector<std::uint32_t>

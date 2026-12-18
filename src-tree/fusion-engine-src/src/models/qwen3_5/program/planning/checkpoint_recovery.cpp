@@ -751,6 +751,22 @@ void ProgramImpl::publish_checkpoint_drop(SequenceState& sequence,
     }
 
     text_kv_addresses->truncate_inactive_prefix(sequence.kv->text, retained->main_frontier);
+    // fixbatch round11: text ring clamp after truncation (same form as F11 materialization.cpp:737-753)
+    {
+        const std::uint32_t text_pages = kv_pages_for_frontier(retained->main_frontier);
+        sequence.ring_keep.erase(
+            std::remove_if(sequence.ring_keep.begin(), sequence.ring_keep.end(),
+                           [&](std::uint32_t page) { return page >= text_pages; }),
+            sequence.ring_keep.end());
+        sequence.ring_restore_order.erase(
+            std::remove_if(sequence.ring_restore_order.begin(), sequence.ring_restore_order.end(),
+                           [&](std::uint32_t page) { return page >= text_pages; }),
+            sequence.ring_restore_order.end());
+        if (sequence.ring_scored_mapped > text_pages) {
+            sequence.ring_scored_mapped = text_pages;
+        }
+        if (sequence.ring_keep.empty()) { sequence.ring_order_valid = false; }
+    }
     text_kv_addresses->set_checkpoint_requirement(sequence.kv->text, retained->main_frontier);
     sequence.text_kv_valid = retained->main_frontier;
     if (sequence.kv->backend) {

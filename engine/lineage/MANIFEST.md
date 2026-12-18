@@ -199,3 +199,4 @@
 - 引擎树发布机械化 20261212_124920：line-coder390@87b65b3 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261215_012951：line-coder390@07ad913 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261215_231223：line-coder390@1ead1df 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+- 引擎树发布机械化 20261218_234901：line-coder390@c57438c 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

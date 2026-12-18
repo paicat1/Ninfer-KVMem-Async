@@ -1,0 +1,308 @@
+From 25c1c9a50fd970c5a4a705c60c145d2ee885ca9e Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Wed, 16 Dec 2026 07:47:00 +0800
+Subject: [PATCH 1/3] =?UTF-8?q?feat(storage):=20=E6=96=B0=E5=A2=9E?=
+ =?UTF-8?q?=E7=8E=AF=E5=A2=83=E5=8F=98=E9=87=8F=E9=97=A8=E6=8E=A7=E7=9A=84?=
+ =?UTF-8?q?=20demote=20=E4=B8=8E=20snapshot=20=E8=AF=8A=E6=96=AD?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 为跳过页与提前停止原因增加分遍计数与汇总输出
+- 仅在 NINFER_STEP_IDENTITY_DIAG 开启时输出 demote 跳过统计行
+- active_snapshot_shape 增加可选 tag 参数，补充入口与稳定性字段
+- 在快照评估、空间评估与提交调用点传入阶段 tag
+- 仅在 NINFER_SNAPSHOT_ORDER_DIAG 开启时输出快照跳过行
+---
+ .../qwen3_5/program/storage/context.cpp       | 52 ++++++++++++++++---
+ .../models/qwen3_5/program/storage/kv_store.h | 38 +++++++++++---
+ .../qwen3_5/program/transactions/capture.cpp  | 18 +++++--
+ 3 files changed, 89 insertions(+), 19 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index 227d348..c666dbe 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -2394,6 +2394,16 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+     std::uint32_t skip_duplicate = 0;   // 第5缺陷：同页在一批内出现两次的跳过计数
+     std::uint32_t page      = sink_pages;
+     bool second_pass        = false;
++    // P1-1b diagnostic (env-gated, observation only): classify why a page in the scan was
++    // skipped or where a flush stopped, so a full pool names its blocker instead of only a count.
++    static const bool kDemoteSkipDiag = [] {
++        const char* e = std::getenv("NINFER_STEP_IDENTITY_DIAG");
++        return e != nullptr && e[0] == '1';
++    }();
++    std::uint32_t skip_invalid = 0, skip_nodr = 0, skip_pins = 0, skip_partial = 0,
++                  skip_stalehost = 0, skip_candrop = 0, skip_pref_p1 = 0,
++                  pass1_demoted = 0, pass2_demoted = 0,
++                  stop_arena = 0, stop_publish = 0, stop_cancel = 0;
+     // LOCAL FIX (挂账42 第二步, 2026-10-11): batch the D2H demotion. The page-full stall inside a
+     // decode step used to pay the full host-side pipeline (prepare -> one copy launch -> publish
+     // -> release -> drop) PER PAGE, so a pool that had to shed 8 pages stopped decode 8 separate
+@@ -2426,6 +2436,7 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+                                  "since %.1fms)\n",
+                                  batch_n, now_ms() - t_prepare0, since);
+                 }
++                ++stop_arena;
+                 return false;   // Host arena full: nothing can be moved
+             }
+             // The arena could not place the whole batch contiguously: fall back to the original
+@@ -2443,6 +2454,7 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+                                      "(prepare %.2fms)\n",
+                                      batch_n, now_ms() - t_prepare0);
+                     }
++                    ++stop_arena;
+                     return false;
+                 }
+                 const double p1 = now_ms();
+@@ -2456,12 +2468,14 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+                     if (kDemoteProfile) {
+                         std::fprintf(stderr, "[ninfer] demote profile: publish-declined-degraded\n");
+                     }
++                    ++stop_publish;
+                     return false;
+                 }
+                 const double p3 = now_ms();
+                 pages.release_active_reference(logical);
+                 if (pages.drop_device_replica(logical)) {
+                     ++demoted;
++                    (second_pass ? ++pass2_demoted : ++pass1_demoted);
+                     std::fprintf(stderr, "[ninfer] probe-drop: id=L2394\n");
+                 }
+                 const double p4 = now_ms();
+@@ -2520,12 +2534,16 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+         const double t_copy1 = kDemoteProfile ? now_ms() : 0.0;
+         // A declined publish stops demotion exactly like the prepare refusal above (2026-10-02
+         // contract): the caller breaks, the pages keep their Device replicas and their data.
+-        if (!host_kv_extents->publish(std::move(*reserved))) { return false; }
++        if (!host_kv_extents->publish(std::move(*reserved))) {
++            ++stop_publish;
++            return false;
++        }
+         const double t_publish1 = kDemoteProfile ? now_ms() : 0.0;
+         for (const LogicalKVPageHandle logical : pending) {
+             pages.release_active_reference(logical);
+             if (pages.drop_device_replica(logical)) {
+                 ++demoted;
++                (second_pass ? ++pass2_demoted : ++pass1_demoted);
+                 if (probe_drop_log_enabled()) {
+                     std::fprintf(stderr, "[ninfer] probe-drop: id=L2458\n");
+                 }
+@@ -2551,7 +2569,7 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+         // demoted pages are complete publications (copy+publish+drop all done), so returning a
+         // partial count is a safe intermediate state. ensure_ring_room's early verdict then
+         // fails the request instead of letting a cancelled unit keep burning PCIe bandwidth.
+-        if (decode_cancelled()) { break; }
++        if (decode_cancelled()) { ++stop_cancel; break; }
+         if (page >= mapped) {
+             if (second_pass) { break; }
+             second_pass = true;
+@@ -2561,9 +2579,17 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+         const std::uint32_t current       = page;
+         const LogicalKVPageHandle logical = addresses.logical_page(address, current);
+         ++page;
+-        if (!second_pass && is_preferred(current)) { continue; }
+-        if (!pages.valid(logical) || !pages.device_resident(logical) ||
+-            pages.source_pins(logical) != 0) {
++        if (!second_pass && is_preferred(current)) { ++skip_pref_p1; continue; }
++        if (!pages.valid(logical)) {
++            ++skip_invalid;
++            continue;
++        }
++        if (!pages.device_resident(logical)) {
++            ++skip_nodr;
++            continue;
++        }
++        if (pages.source_pins(logical) != 0) {
++            ++skip_pins;
+             continue;
+         }
+         // LOCAL FIX (ring decode; prescription: 交棒-ninfer解耦第四棒 §4.3): only a page that can never
+@@ -2572,6 +2598,7 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+         // commit path; demoting it made the next commit throw "logical KV committed coverage is not
+         // monotonic" (measured 2026-09-30: pool 16 pages, context grew past the pool during decode).
+         if (pages.committed_columns(logical) != static_cast<std::uint32_t>(kPagedKVPageSize)) {
++            ++skip_partial;
+             continue;
+         }
+         if (!pages.host_resident(logical)) {
+@@ -2598,11 +2625,12 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+             if (!flush_batch(batch, false, nullptr)) { break; }
+         } else {
+             // Already preserved on the Host (demoted before and then retrieved): no transfer needed.
+-            if (!pages.host_replica_current(logical)) { continue; }
++            if (!pages.host_replica_current(logical)) { ++skip_stalehost; continue; }
+             pages.set_writer(logical, false);
+             pages.release_active_reference(logical);
+-            if (!pages.drop_device_replica(logical)) { continue; }
++            if (!pages.drop_device_replica(logical)) { ++skip_candrop; continue; }
+             ++demoted;
++            (second_pass ? ++pass2_demoted : ++pass1_demoted);
+             if (probe_drop_log_enabled()) {
+                 std::fprintf(stderr, "[ninfer] probe-drop: id=L2526\n");
+             }
+@@ -2628,6 +2656,16 @@ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresse
+                      pages.physical_pool().allocated_pages(), leak_usable_before,
+                      pages.physical_pool().usable_pages());
+     }
++    if (kDemoteSkipDiag) {
++        std::fprintf(stderr,
++                     "[demote-skip] mapped=%u sink=%u target=%u demoted=%u pass1=%u pass2=%u "
++                     "pref_p1=%u invalid=%u nodr=%u pins=%u partial=%u stalehost=%u candrop=%u "
++                     "dup=%u stop_arena=%u stop_publish=%u stop_cancel=%u\n",
++                     mapped, sink_pages, target_free, demoted, pass1_demoted, pass2_demoted,
++                     skip_pref_p1, skip_invalid, skip_nodr, skip_pins, skip_partial,
++                     skip_stalehost, skip_candrop, skip_duplicate, stop_arena, stop_publish,
++                     stop_cancel);
++    }
+     return demoted;
+ }
+ 
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/kv_store.h b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/kv_store.h
+index 2d2c361..c56509e 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/kv_store.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/kv_store.h
+@@ -1580,8 +1580,21 @@ public:
+     }
+ 
+     [[nodiscard]] KVActiveSnapshotShape active_snapshot_shape(KVAddressSpaceHandle source_handle,
+-                                                              std::uint32_t frontier) const {
++                                                              std::uint32_t frontier,
++                                                              const char* tag = "") const {
+         const Address& source = require_active(source_handle);
++        const bool diag_on = [] { const char* e = std::getenv("NINFER_SNAPSHOT_ORDER_DIAG"); return e && e[0] == '1'; }();
++        if (diag_on) {
++            std::fprintf(stderr,
++                         "[snapshot-order-enter] tag=%s store=%p src=%u gen=%u frontier=%u committed=%u "
++                         "required=%u full_pages=%u tail=%u page_count=%u entitlement=%u\n",
++                         tag != nullptr ? tag : "", static_cast<const void*>(this),
++                         source_handle.index_, source_handle.generation_, frontier,
++                         source.committed_frontier, pages_for_tokens(frontier),
++                         frontier / static_cast<std::uint32_t>(kPagedKVPageSize),
++                         frontier % static_cast<std::uint32_t>(kPagedKVPageSize),
++                         source.page_count, entitlement(source));
++        }
+         if (frontier == 0 || frontier != source.committed_frontier) {
+             throw std::logic_error("active KV snapshot frontier is invalid");
+         }
+@@ -1596,7 +1609,6 @@ public:
+             .full_pages   = frontier / page_size,
+             .tail_columns = frontier % page_size,
+         };
+-        const bool diag_on = [] { const char* e = std::getenv("NINFER_SNAPSHOT_ORDER_DIAG"); return e && e[0] == '1'; }();
+         bool diverged = false;
+         bool mutable_full_seen = false;
+         for (std::uint32_t page = 0; page < shape.full_pages; ++page) {
+@@ -1605,16 +1617,26 @@ public:
+             const std::uint8_t writers        = pages_->writer_references(logical);
+             if (diag_on && !diverged) {
+                 const bool can_pin_d = pages_->can_pin_source(logical);
++                const bool can_pin_active = pages_->can_pin_active_source(logical);
+                 const bool bad_order = (writers == 0) && (mutable_full_seen || !can_pin_d);
+                 const bool bad_stable = !pages_->device_resident(logical) || references == 0 ||
+                     pages_->committed_columns(logical) < page_size ||
+                     !pages_->can_retain_reference(logical, false);
+-                if (bad_order || bad_stable) {
++                const bool bad_owner =
++                    writers != 0 && !(writers == 1 && references == 1 && can_pin_active);
++                if (bad_order || bad_stable || bad_owner) {
+                     std::fprintf(stderr,
+-                                 "[snapshot-order] page=%u scanned=%u writers=%u references=%u mutable_full_seen=%d can_pin_source=%d bad_order=%d bad_stable=%d\n",
++                                 "[snapshot-order] page=%u scanned=%u writers=%u references=%u "
++                                 "mutable_full_seen=%d can_pin_source=%d can_pin_active=%d "
++                                 "device_resident=%d source_pins=%u committed_cols=%u "
++                                 "bad_order=%d bad_stable=%d bad_owner=%d\n",
+                                  page, shape.full_pages, (unsigned)writers, (unsigned)references,
+-                                 mutable_full_seen ? 1 : 0, can_pin_d ? 1 : 0, bad_order ? 1 : 0,
+-                                 bad_stable ? 1 : 0);
++                                 mutable_full_seen ? 1 : 0, can_pin_d ? 1 : 0,
++                                 can_pin_active ? 1 : 0,
++                                 pages_->device_resident(logical) ? 1 : 0,
++                                 pages_->source_pins(logical),
++                                 pages_->committed_columns(logical), bad_order ? 1 : 0,
++                                 bad_stable ? 1 : 0, bad_owner ? 1 : 0);
+                     diverged = true;
+                 }
+             }
+@@ -1662,7 +1684,7 @@ public:
+             frontier != source.committed_frontier) {
+             throw std::logic_error("active KV snapshot endpoints are invalid");
+         }
+-        const KVActiveSnapshotShape shape     = active_snapshot_shape(source_handle, frontier);
++        const KVActiveSnapshotShape shape     = active_snapshot_shape(source_handle, frontier, "prepare");
+         const std::uint32_t required_pages    = pages_for_tokens(frontier);
+         const std::uint32_t entitlement_pages = entitlement(source);
+         if (source.page_count != required_pages) {
+@@ -1718,7 +1740,7 @@ public:
+         Address& source      = require_active(snapshot.source_);
+         Address& destination = require(snapshot.destination_);
+         const KVActiveSnapshotShape shape =
+-            active_snapshot_shape(snapshot.source_, snapshot.frontier_);
++            active_snapshot_shape(snapshot.source_, snapshot.frontier_, "commit");
+         const std::uint32_t required_pages  = pages_for_tokens(snapshot.frontier_);
+         const std::uint32_t expected_growth = snapshot.entitlement_ - required_pages;
+         if (shape != snapshot.shape_ || !source.row || !source.reservation.valid() ||
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/capture.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/capture.cpp
+index 7bab072..a8382b5 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/capture.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/capture.cpp
+@@ -7,6 +7,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <limits>
+ #include <memory>
+ #include <optional>
+@@ -221,13 +222,14 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
+         if (!sequence.kv) { throw std::logic_error("capture source has no KV bundle"); }
+         try {
+             text_snapshot_shape =
+-                text_kv_addresses->active_snapshot_shape(sequence.kv->text, sequence.text_kv_valid);
++                text_kv_addresses->active_snapshot_shape(sequence.kv->text, sequence.text_kv_valid,
++                                                         "assess-text");
+             added.device.main_kv_pages = text_snapshot_shape->copied_pages();
+ 
+             if (sequence.kv->backend) {
+                 const std::uint32_t backend_frontier = backend_kv_valid(sequence);
+                 backend_snapshot_shape               = backend_kv_addresses->active_snapshot_shape(
+-                    *sequence.kv->backend, backend_frontier);
++                    *sequence.kv->backend, backend_frontier, "assess-backend");
+                 added.device.backend_kv_pages = backend_snapshot_shape->copied_pages();
+             }
+             active_removed = active_snapshot_shared_resources(sequence);
+@@ -238,6 +240,12 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
+                 std::string::npos) {
+                 throw;
+             }
++            if (const char* e = std::getenv("NINFER_SNAPSHOT_ORDER_DIAG");
++                e != nullptr && e[0] == '1') {
++                std::fprintf(stderr,
++                             "[snapshot-order-skip] capture skipped: active KV snapshot full page is "
++                             "not stable\n");
++            }
+             assessment.publishes_shared  = false;
+             assessment.publishes_private = false;
+             return assessment;
+@@ -841,13 +849,15 @@ bool ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction)
+         };
+         drain_other_for(*text_kv_addresses, *text_kv_pages, sequence.kv->text,
+                         text_kv_addresses->active_snapshot_shape(sequence.kv->text,
+-                                                                 sequence.text_kv_valid)
++                                                                 sequence.text_kv_valid,
++                                                                 "room-text")
+                             .copied_pages());
+         if (sequence.kv->backend) {
+             drain_other_for(*backend_kv_addresses, *backend_kv_pages, *sequence.kv->backend,
+                             backend_kv_addresses
+                                 ->active_snapshot_shape(*sequence.kv->backend,
+-                                                        backend_kv_valid(sequence))
++                                                        backend_kv_valid(sequence),
++                                                        "room-backend")
+                                 .copied_pages());
+         }
+         transaction.active_text_destination = text_kv_addresses->create_inactive();
+-- 
+2.55.0.windows.4
+

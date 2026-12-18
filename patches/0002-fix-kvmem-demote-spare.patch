@@ -1,0 +1,65 @@
+From 8995405b8dc560af17a2604f4ec1a8de1b5cf517 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Wed, 16 Dec 2026 07:47:07 +0800
+Subject: [PATCH 2/3] =?UTF-8?q?fix(kvmem):=20=E6=94=B6=E7=AA=84=E7=AC=AC?=
+ =?UTF-8?q?=E4=B8=80=E9=81=8D=20demote=20=E7=9A=84=20spare=20=E5=89=8D?=
+ =?UTF-8?q?=E7=BC=80=E8=8C=83=E5=9B=B4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 计算 spare_eff 为 min(spare_prefix_pages, usable - preferred.size() - 8)
+- usable 不足以覆盖 preferred 页与 slack 时将 spare_eff 钳为 0
+- 两处 ensure_ring_room 的 demote 调用改传 spare_eff
+- 池空间充足时保持完整 spare 前缀行为不变
+---
+ .../qwen3_5/program/storage/context.cpp       | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index c666dbe..842f395 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -3104,6 +3104,21 @@ void ProgramImpl::ensure_ring_room(KVAddressSpaceStore& addresses, LogicalKVPage
+     // Keep a few pages of slack so the pool never runs at exactly 100%: the restore path always
+     // needs a free Device page to work with.
+     constexpr std::uint32_t kRingSlackPages = 8U;
++    // R5 (P1 fix, bounded spare-prefix): FIX A's spare prefix spares the ENTIRE pending capture
++    // frontier on the first pass. When the pool cannot hold that frontier plus the retrieval keep
++    // set plus the slack, sparing everything makes pass 1 skip every page and forces pass 2 to
++    // consume the keep set (88K: spare_prefix_pages~1372 > usable 1344 -> E=0 -> 540->511).
++    // Bound the spare range so (spare prefix U keep set) fits in usable - slack:
++    //     spare_eff = min(spare_prefix_pages, usable - preferred.size() - kRingSlackPages)
++    // Unchanged whenever the pool holds the full spare prefix (spare_prefix_pages <= spare_room).
++    const std::uint32_t usable_pages = pages.physical_pool().usable_pages();
++    const std::uint64_t keep_plus_slack =
++        static_cast<std::uint64_t>(preferred.size()) + kRingSlackPages;
++    const std::uint32_t spare_room =
++        static_cast<std::uint64_t>(usable_pages) > keep_plus_slack
++            ? static_cast<std::uint32_t>(static_cast<std::uint64_t>(usable_pages) - keep_plus_slack)
++            : 0U;
++    const std::uint32_t spare_eff = std::min(spare_prefix_pages, spare_room);
+     const auto free_pages                   = [](const LogicalKVPageStore& store) {
+         const std::uint32_t usable    = store.physical_pool().usable_pages();
+         const std::uint32_t allocated = store.physical_pool().allocated_pages();
+@@ -3134,7 +3149,7 @@ void ProgramImpl::ensure_ring_room(KVAddressSpaceStore& addresses, LogicalKVPage
+     const std::uint32_t target_free = want_free > demand_free ? want_free - demand_free : 0U;
+     if (target_free == 0) {
+         (void)demote_kv_pages_to_host(addresses, pages, address, sink_pages, 0U, preferred,
+-                                      async_ring, spare_prefix_pages);
++                                      async_ring, spare_eff);
+         ensure_profile_emit(async_ring != nullptr ? static_cast<std::uint32_t>(async_ring->live) : 0U, need, free_now);
+         static const bool kStepRoomDiagEarly = [] {
+             const char* e = std::getenv("NINFER_STEP_IDENTITY_DIAG");
+@@ -3159,7 +3174,7 @@ void ProgramImpl::ensure_ring_room(KVAddressSpaceStore& addresses, LogicalKVPage
+     const std::uint32_t target2 = want_free > demand_after ? want_free - demand_after : 0U;
+     const std::uint32_t freed_own =
+         demote_kv_pages_to_host(addresses, pages, address, sink_pages, target2, preferred,
+-                                async_ring, spare_prefix_pages);
++                                async_ring, spare_eff);
+     static const bool kStepRoomDiag = [] {
+         const char* e = std::getenv("NINFER_STEP_IDENTITY_DIAG");
+         return e != nullptr && e[0] == '1';
+-- 
+2.55.0.windows.4
+

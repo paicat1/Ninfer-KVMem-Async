@@ -1,0 +1,680 @@
+From c57438cb59361517c2685d7620b7bd4d345d736c Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Fri, 18 Dec 2026 23:02:04 +0800
+Subject: [PATCH 3/3] =?UTF-8?q?fix(kvmem):=20=E4=BF=AE=E5=A4=8D=20ring=20?=
+ =?UTF-8?q?=E6=81=A2=E5=A4=8D=E9=A1=BA=E5=BA=8F=E4=B8=8E=20KV=20=E6=88=AA?=
+ =?UTF-8?q?=E6=96=AD=E5=90=8E=E6=98=A0=E5=B0=84=E4=B8=8D=E4=B8=80=E8=87=B4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- ring_restore_order 与 ring_order_valid 随 ring_keep 成对维护，恢复顺序仅在有序时可信
+- trim/truncate 后按页数界清理越界 ring 页，避免收缩后恢复越界
+- checkpoint_drop 与 prefill 起点补 text 侧 ring clamp（与 materialization 同式）
+- 新增 test_ring_restore_order，覆盖 add_seam_neighbors 与 logical_page
+---
+ .../program/planning/checkpoint_recovery.cpp  |  16 ++
+ .../src/models/qwen3_5/program/prefill.cpp    |  32 ++++
+ .../src/models/qwen3_5/program/program_impl.h |  13 +-
+ .../qwen3_5/program/storage/context.cpp       | 167 +++++++++++++++---
+ .../program/transactions/materialization.cpp  |  17 ++
+ .../src/ops/kvmem/kvmem_score.h               |  21 +++
+ .../qwen3_5/test_ring_restore_order.cpp       | 141 +++++++++++++++
+ .../tests/models/qwen3_5/tests.cmake          |   6 +
+ 8 files changed, 386 insertions(+), 27 deletions(-)
+ create mode 100644 src-tree/fusion-engine-src/tests/models/qwen3_5/test_ring_restore_order.cpp
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/checkpoint_recovery.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/checkpoint_recovery.cpp
+index c2ded94..9172cae 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/checkpoint_recovery.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/planning/checkpoint_recovery.cpp
+@@ -751,6 +751,22 @@ void ProgramImpl::publish_checkpoint_drop(SequenceState& sequence,
+     }
+ 
+     text_kv_addresses->truncate_inactive_prefix(sequence.kv->text, retained->main_frontier);
++    // fixbatch round11: text ring clamp after truncation (same form as F11 materialization.cpp:737-753)
++    {
++        const std::uint32_t text_pages = kv_pages_for_frontier(retained->main_frontier);
++        sequence.ring_keep.erase(
++            std::remove_if(sequence.ring_keep.begin(), sequence.ring_keep.end(),
++                           [&](std::uint32_t page) { return page >= text_pages; }),
++            sequence.ring_keep.end());
++        sequence.ring_restore_order.erase(
++            std::remove_if(sequence.ring_restore_order.begin(), sequence.ring_restore_order.end(),
++                           [&](std::uint32_t page) { return page >= text_pages; }),
++            sequence.ring_restore_order.end());
++        if (sequence.ring_scored_mapped > text_pages) {
++            sequence.ring_scored_mapped = text_pages;
++        }
++        if (sequence.ring_keep.empty()) { sequence.ring_order_valid = false; }
++    }
+     text_kv_addresses->set_checkpoint_requirement(sequence.kv->text, retained->main_frontier);
+     sequence.text_kv_valid = retained->main_frontier;
+     if (sequence.kv->backend) {
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefill.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefill.cpp
+index 6f24e17..3e06ae3 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefill.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/prefill.cpp
+@@ -242,6 +242,14 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
+                                (request_plan.summary.effective_output_tokens == 0
+                                     ? 0U
+                                     : request_plan.summary.effective_output_tokens - 1U));
++    // fixbatch S1/P1-P2 (admission, exactly once per request): the scoring probe is process-wide
++    // (single-concurrency contract, startup.cpp:1279). Reset the request flag defensively, drop
++    // any pending score left by a previous request and align counters BEFORE capturing this
++    // request's baseline; then owned_fresh can only observe an issue produced by THIS request.
++    // Do not move this into advance_prefill() (it is called per prefill unit).
++    sequence.ring_align_pending = false;
++    ops::detail::kvmem_score_drop_stale();
++    sequence.ring_issue_base = ops::detail::kvmem_score_issued_seq();
+     try {
+         const std::uint32_t state_slots = request_plan.demand.active_entitlement.device.state_slots;
+         const bool preserving_source =
+@@ -421,6 +429,24 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
+                      kv_pages_for_frontier(*transaction.text_activation_frontier))) {
+                 text_kv_addresses->destructive_truncate_inactive(
+                     sequence.kv->text, *transaction.text_activation_frontier);
++                // fixbatch round11: text ring clamp after truncation (same form as F11 materialization.cpp:737-753)
++                {
++                    const std::uint32_t text_pages =
++                        kv_pages_for_frontier(*transaction.text_activation_frontier);
++                    sequence.ring_keep.erase(
++                        std::remove_if(sequence.ring_keep.begin(), sequence.ring_keep.end(),
++                                       [&](std::uint32_t page) { return page >= text_pages; }),
++                        sequence.ring_keep.end());
++                    sequence.ring_restore_order.erase(
++                        std::remove_if(sequence.ring_restore_order.begin(),
++                                       sequence.ring_restore_order.end(),
++                                       [&](std::uint32_t page) { return page >= text_pages; }),
++                        sequence.ring_restore_order.end());
++                    if (sequence.ring_scored_mapped > text_pages) {
++                        sequence.ring_scored_mapped = text_pages;
++                    }
++                    if (sequence.ring_keep.empty()) { sequence.ring_order_valid = false; }
++                }
+             }
+             if (!backend_prefix_fork && transaction.backend_activation_frontier &&
+                 sequence.kv->backend &&
+@@ -1366,6 +1392,12 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
+             }
+         }
+ 
++        // fixbatch S1/P2: prompt is complete and fully mapped (ordinary and zero-suffix paths both
++        // converge here, before the PrefillStepResult{complete=true} return below). Arm the
++        // one-time aligned reselect for the first decode mapping of this request. Partial/capture
++        // returns above never reach this line.
++        sequence.ring_align_pending = true;
++
+         copy_round_token();
+         std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> initial_drafts{};
+         if (staged.prepare_mtp && staged.initial_mtp_extent != 0) {
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+index 818130b..598bfdc 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+@@ -458,8 +458,18 @@ struct SequenceState {
+     // previous mapping call. Pages kept here are spared from demotion while resident (no restore
+     // needed) but are NOT restored once gone; the set is refreshed every call that rescores.
+     std::vector<std::uint32_t> ring_keep;
++    // fixbatch F6 (2026-12-18): restore order selected together with ring_keep (score order before
++    // the ascending sort); trusted only while ring_order_valid is true. Paired with ring_keep at
++    // every update/clear site so a stale score order can never outlive its selection.
++    std::vector<std::uint32_t> ring_restore_order;
++    bool ring_order_valid = false;
+     // Mapped text pages at the last rescore; rescoring only happens when this changes.
+     std::uint32_t ring_scored_mapped      = 0;
++    // fixbatch S1/P2: request-scoped aligned-reselect flag (set once at prompt completion,
++    // cleared at the first ensure after admission/at retirement). ring_issue_base captures
++    // issued_seq at admission so owned_fresh cannot consume a previous request's stale pending.
++    bool ring_align_pending = false;
++    std::uint64_t ring_issue_base = 0;
+     std::uint32_t dflash_context_frontier = 0;
+     std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> mtp_drafts{};
+     std::uint32_t mtp_draft_count = 0;
+@@ -1726,7 +1736,8 @@ private:
+     [[nodiscard]] std::vector<std::uint32_t> select_retrieval_pages(const SequenceState& sequence,
+                                                                     std::uint32_t begin,
+                                                                     std::uint32_t end,
+-                                                                    std::uint32_t budget) const;
++                                                                    std::uint32_t budget,
++                                                                    std::vector<std::uint32_t>* restore_order) const;
+     // LOCAL PROTOTYPE (KVMem-style ring retrieval): bring the selected Host-resident pages back onto
+     // the Device (H2D) and re-publish their block-table slots. Returns the pages actually restored.
+     [[nodiscard]] std::vector<std::uint32_t>
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index 842f395..3fb8f69 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -271,6 +271,8 @@ void ProgramImpl::retire_continuation_slot(std::uint32_t index) noexcept {
+     sequence.mtp_kv_valid            = 0;
+     sequence.dflash_context_frontier = 0;
+     sequence.mtp_draft_count         = 0;
++    sequence.ring_align_pending = false;
++    sequence.ring_issue_base    = 0;
+     sequence.tail_hidden_valid       = false;
+     sequence.endpoint_valid          = false;
+     sequence.rewrite_checkpoint      = {};
+@@ -1655,12 +1657,30 @@ ProgramImpl::restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalK
+     std::vector<std::uint32_t> resident;
+     g_restore_break_reason = "none";
+     if (!addresses.valid(address) || logical_pages.empty()) { return resident; }
++    const std::uint32_t mapped_page_count = addresses.mapped_pages(address);
++    std::uint32_t skipped_out_of_range    = 0U;
++    std::uint32_t max_skipped_page        = 0U;
++    const auto skip_out_of_range = [&](std::uint32_t page) {
++        ++skipped_out_of_range;
++        if (page > max_skipped_page) { max_skipped_page = page; }
++    };
++    const auto report_out_of_range_skips = [&]() {
++        if (skipped_out_of_range != 0U) {
++            std::fprintf(stderr, "[ninfer] restore guard: dropped=%u mapped=%u max_page=%u\n",
++                         skipped_out_of_range, mapped_page_count, max_skipped_page);
++        }
++    };
+     if (host_kv_extents == nullptr) {
+         for (const std::uint32_t page : logical_pages) {
++            if (page >= mapped_page_count) {
++                skip_out_of_range(page);
++                continue;
++            }
+             if (pages.device_resident(addresses.logical_page(address, page))) {
+                 resident.push_back(page);
+             }
+         }
++        report_out_of_range_skips();
+         return resident;
+     }
+     // LOCAL FIX (挂账46 第四步, 2026-10-12): batch the H2D restore onto the transfer stream.
+@@ -1701,6 +1721,10 @@ ProgramImpl::restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalK
+     // offsets; already-resident pages join `resident` in input order, exactly like the old loop's
+     // first check.
+     for (const std::uint32_t page : logical_pages) {
++        if (page >= mapped_page_count) {
++            skip_out_of_range(page);
++            continue;
++        }
+         const LogicalKVPageHandle logical = addresses.logical_page(address, page);
+         if (!pages.valid(logical)) { continue; }
+         if (pages.device_resident(logical)) {
+@@ -1738,6 +1762,7 @@ ProgramImpl::restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalK
+     run_pages.reserve(kRestoreRunMaxPages);
+     for (const std::uint32_t page : logical_pages) {
+         if (decode_cancelled()) { break; }
++        if (page >= mapped_page_count) { continue; }
+         // SAFETY: never materialize into a full pool (unchanged from the old loop). A page that
+         // cannot be brought back is simply left out of the mask, which hides it.
+         // LOCAL FIX (cstep-restore-soft, 2026-11-18): reserved-but-not-materialized pages can
+@@ -1836,6 +1861,7 @@ ProgramImpl::restore_kv_pages_from_host(KVAddressSpaceStore& addresses, LogicalK
+             CUDA_CHECK(cudaStreamSynchronize(transfer_streams[rank]));
+         }
+     }
++    report_out_of_range_skips();
+     return resident;
+ }
+ 
+@@ -1903,18 +1929,16 @@ std::uint32_t proto_kv_neighbor_pages() {
+ // indices. The score is an inverse-document-frequency weighted token overlap, which is what makes
+ // a rare match (a variable name, an error string, a code) dominate ordinary function words. Token
+ // ids live on the Host in the sequence ledger, so this needs no Device work.
+-namespace {
+-// 方案 a（2026-12-04）：得分序影子序列。select_retrieval_pages 在升序排序前存一份，
+-// restore 用它决定回搬顺序（recency 高分页优先回池）；demote 仍用升序原件，保 binary_search 前提。
+-thread_local std::vector<std::uint32_t> g_restore_order;
+-}  // namespace
+-
+ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceState& sequence,
+                                                               std::uint32_t begin,
+                                                               std::uint32_t end,
+-                                                              std::uint32_t budget) const {
++                                                              std::uint32_t budget,
++                                                              std::vector<std::uint32_t>* restore_order) const {
+     std::vector<std::uint32_t> selected;
+-    if (budget == 0 || end <= begin) { return selected; }
++    if (budget == 0 || end <= begin) {
++        if (restore_order != nullptr) { restore_order->clear(); }
++        return selected;
++    }
+     // ---- LOCAL (KVMem content scoring, 2026-10-02) ---------------------------------------------
+     // Prefer the CONTENT ranking when the scorer published one. It ranks pages by a query-conditioned
+     // dot product against the mean-K index (ops/kvmem/kvmem_retrieve.h, Eq.10), so a page is found
+@@ -1960,7 +1984,7 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
+                     selected.reserve(ranked.size());
+                     for (const auto& entry : ranked) { selected.push_back(entry.second); }
+                 }
+-                g_restore_order = selected;  // 升序前：得分序
++                if (restore_order != nullptr) { *restore_order = selected; }  // 升序前：得分序
+                 std::sort(selected.begin(), selected.end());
+                 return selected;
+             }
+@@ -1968,7 +1992,10 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
+     }
+     // The ledger is only needed by the lexical fallback below; an empty ledger is not a reason to skip
+     // the content path (which reads the index, not the ledger).
+-    if (sequence.ledger.empty()) { return selected; }
++    if (sequence.ledger.empty()) {
++        if (restore_order != nullptr) { restore_order->clear(); }
++        return selected;
++    }
+     constexpr std::size_t kQueryWindow = 256;
+     const std::size_t query_begin =
+         sequence.ledger.size() > kQueryWindow ? sequence.ledger.size() - kQueryWindow : 0;
+@@ -1976,7 +2003,10 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
+     for (std::size_t index = query_begin; index < sequence.ledger.size(); ++index) {
+         query.insert(sequence.ledger[index]);
+     }
+-    if (query.empty()) { return selected; }
++    if (query.empty()) {
++        if (restore_order != nullptr) { restore_order->clear(); }
++        return selected;
++    }
+     const std::size_t page_size = static_cast<std::size_t>(kPagedKVPageSize);
+     // Reused across calls: this fallback runs on the decode hot path, and per-call allocation of
+     // the outer vector plus one vector per page was a large constant factor.
+@@ -2024,6 +2054,7 @@ std::vector<std::uint32_t> ProgramImpl::select_retrieval_pages(const SequenceSta
+     selected.reserve(scored.size());
+     for (const auto& entry : scored) { selected.push_back(entry.second); }
+     std::sort(selected.begin(), selected.end());
++    if (restore_order != nullptr) { *restore_order = selected; }
+     return selected;
+ }
+ 
+@@ -3269,7 +3300,13 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
+     const bool ring = window_pages != 0 && text_kv_pages != nullptr && text_kv_addresses != nullptr &&
+                       text_kv_pages->physical_pool().usable_pages() <
+                           text_kv_addresses->logical_page_capacity();
++    // fixbatch S1/P2 canonical clear: a pending aligned reselect is consumed by any ensure call
++    // of this request, even if the ring path or its selection branch cannot run below. Base is
++    // request-scoped and must persist until retirement (do NOT clear ring_issue_base here).
++    const bool ring_align = sequence.ring_align_pending;
++    sequence.ring_align_pending = false;
+     std::vector<std::uint32_t> preferred;
++    std::vector<std::uint32_t> restore_order_buf;
+     if (ring) {
+         // Retrieval preference: a share of the pool (default half -- see the LOCAL FIX comment on
+         // proto_kv_retrieve_share_percent), scored on the whole mapped range.
+@@ -3371,38 +3408,97 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
+         const std::uint32_t scored_growth =
+             mapped_now > sequence.ring_scored_mapped ? mapped_now - sequence.ring_scored_mapped
+                                                      : 0U;
+-        if (budget != 0 && mapped_now > sink_pages &&
+-            (sequence.ring_keep.empty() || shrank || scored_growth >= kScoredPageStride)) {
+-            // 2026-11-27 诊断接线：SCORE_DUMP 的导出函数此前**没有调用点**（死代码），
+-        //   在选页前补一次调用，开关 NINFER_TERNARY_KVMEM_SCORE_DUMP 才真正生效。
+-        ops::detail::kvmem_score_dump_if_requested("text_prefill");
+-        // Plan A step 2: consume the event-recorded score before selecting. If no fresh
+-        // selection was published, drop the stale one so the selector falls back to IDF.
+-        {
+-            const std::uint64_t seq_before = ops::detail::kvmem_score_consumed_seq();
+-            ops::detail::kvmem_score_consume("text_prefill", 0, nullptr);
+-            if (ops::detail::kvmem_score_consumed_seq() == seq_before) {
+-                ops::detail::kvmem_score_clear_selection();
++        // fixbatch F7 (2026-12-18): a shrunken mapping invalidates the cached selection/order suffix.
++        // Only fields are updated here; the local `shrank` above stays the decision input for the
++        // reselect condition below (do not re-derive it after moving ring_scored_mapped).
++        if (shrank) {
++            sequence.ring_keep.erase(
++                std::remove_if(sequence.ring_keep.begin(), sequence.ring_keep.end(),
++                               [&](std::uint32_t page) { return page >= mapped_now; }),
++                sequence.ring_keep.end());
++            sequence.ring_restore_order.erase(
++                std::remove_if(sequence.ring_restore_order.begin(), sequence.ring_restore_order.end(),
++                               [&](std::uint32_t page) { return page >= mapped_now; }),
++                sequence.ring_restore_order.end());
++            if (sequence.ring_keep.empty() || sequence.ring_restore_order.empty()) {
++                sequence.ring_order_valid = false;
+             }
++            sequence.ring_scored_mapped = mapped_now;
+         }
+-        preferred = select_retrieval_pages(sequence, sink_pages, mapped_now, budget);
++        if (budget != 0 && mapped_now > sink_pages &&
++            (ring_align || sequence.ring_keep.empty() || shrank ||
++             scored_growth >= kScoredPageStride)) {
++            if (shrank) {
++                sequence.ring_keep.clear();
++                sequence.ring_restore_order.clear();
++                sequence.ring_order_valid = false;
++            }
++            // Plan A step 2 + fixbatch S1/V1 owned_fresh: consume only a score issued by THIS
++            // request (issued > consumed AND issued > admission base). A stale pending from a
++            // cancelled/failed previous request is never consumed here; counters were aligned at
++            // admission by kvmem_score_drop_stale(). Single-concurrency contract only.
++            {
++                const std::uint64_t issued_now = ops::detail::kvmem_score_issued_seq();
++                const std::uint64_t seq_before = ops::detail::kvmem_score_consumed_seq();
++                const bool owned_fresh =
++                    issued_now > seq_before && issued_now > sequence.ring_issue_base;
++                if (owned_fresh) {
++                    // 2026-11-27 诊断接线：SCORE_DUMP 的导出函数此前**没有调用点**（死代码），
++                    // 在选页前补一次调用，开关 NINFER_TERNARY_KVMEM_SCORE_DUMP 才真正生效。
++                    // fixbatch S1/Y3: dump only for a real owned issue (never stale score_host).
++                    ops::detail::kvmem_score_dump_if_requested("text_prefill");
++                    ops::detail::kvmem_score_consume("text_prefill", 0, nullptr);
++                }
++                if (ops::detail::kvmem_score_consumed_seq() == seq_before) {
++                    ops::detail::kvmem_score_clear_selection();
++                }
++                if (ring_align) {
++                    const std::uint64_t seq_after = ops::detail::kvmem_score_consumed_seq();
++                    const int advance = seq_after > seq_before ? 1 : 0;
++                    const std::size_t kept_after =
++                        ops::detail::kvmem_score_selected_blocks().size();
++                    const char* branch =
++                        !owned_fresh ? "no_fresh"
++                        : (advance && kept_after > 0) ? "fresh"
++                        : (advance && kept_after == 0) ? "fresh_empty" : "no_fresh";
++                    std::fprintf(stderr,
++                        "ring align: base=%llu issued=%llu pending_issue=%d consumed_before=%llu "
++                        "consumed_after=%llu advance=%d branch=%s scored_n_blocks=%d kept_after=%zu\n",
++                        static_cast<unsigned long long>(sequence.ring_issue_base),
++                        static_cast<unsigned long long>(issued_now), owned_fresh ? 1 : 0,
++                        static_cast<unsigned long long>(seq_before),
++                        static_cast<unsigned long long>(seq_after), advance, branch,
++                        static_cast<int>(ops::detail::kvmem_score_scored_blocks()), kept_after);
++                }
++            }
++        preferred = select_retrieval_pages(sequence, sink_pages, mapped_now, budget, &restore_order_buf);
+             sequence.ring_keep          = preferred;
+             sequence.ring_scored_mapped = mapped_now;
++            sequence.ring_restore_order = restore_order_buf;
++            sequence.ring_order_valid   = true;
+         } else if (!sequence.ring_keep.empty()) {
+             // Within one stride of growth (or a non-shrinking frontier): the previous selection
+             // is still the one to use.
+             preferred = sequence.ring_keep;
++            restore_order_buf = sequence.ring_order_valid ? sequence.ring_restore_order
++                                                          : std::vector<std::uint32_t>{};
+         } else {
+             // Fresh or shrunken range (e.g. a recycled lane): no hysteresis applies.
+             preferred.clear();
+             sequence.ring_keep.clear();
++            sequence.ring_restore_order.clear();
++            sequence.ring_order_valid   = false;
+             sequence.ring_scored_mapped = mapped_now;
++            restore_order_buf.clear();
+         }
+         // The hysteresis set may reference pages beyond the current mapping (stale lane reuse);
+         // clamp it so logical_page() below can never throw.
+         preferred.erase(std::remove_if(preferred.begin(), preferred.end(),
+                                        [&](std::uint32_t page) { return page >= mapped_now; }),
+                         preferred.end());
++        restore_order_buf.erase(std::remove_if(restore_order_buf.begin(), restore_order_buf.end(),
++                                               [&](std::uint32_t page) { return page >= mapped_now; }),
++                                restore_order_buf.end());
+         ring_profile_mark(1);
+         // 2026-11-05 (FIX A, spare-publishable-prefix): derive the prefix to spare from the request's
+         // DEEPEST pending capture frontier -- same source as the reference implementation
+@@ -3432,8 +3528,7 @@ void ProgramImpl::ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32
+     }
+     ring_profile_mark(3);
+     if (ring) {
+-        const std::vector<std::uint32_t>& restore_order =
+-            g_restore_order.size() == preferred.size() ? g_restore_order : preferred;
++        const std::vector<std::uint32_t>& restore_order = restore_order_buf;
+         const std::vector<std::uint32_t> restored = restore_kv_pages_from_host(
+             *text_kv_addresses, *text_kv_pages, sequence.kv->text, restore_order);
+         // P0 measurement (2026-12-15): per-call full page-set dump for coverage accounting.
+@@ -3621,6 +3716,20 @@ void ProgramImpl::trim_sequence_kv(SequenceState& sequence, std::uint32_t main_t
+     if (sequence.kv->backend) {
+         backend_kv_addresses->destructive_truncate(*sequence.kv->backend, backend_tokens);
+     }
++    if (mapped_after < mapped_before) {
++        sequence.ring_keep.erase(
++            std::remove_if(sequence.ring_keep.begin(), sequence.ring_keep.end(),
++                           [&](std::uint32_t page) { return page >= mapped_after; }),
++            sequence.ring_keep.end());
++        sequence.ring_restore_order.erase(
++            std::remove_if(sequence.ring_restore_order.begin(), sequence.ring_restore_order.end(),
++                           [&](std::uint32_t page) { return page >= mapped_after; }),
++            sequence.ring_restore_order.end());
++        if (sequence.ring_scored_mapped > mapped_after) {
++            sequence.ring_scored_mapped = mapped_after;
++        }
++        if (sequence.ring_keep.empty()) { sequence.ring_order_valid = false; }
++    }
+ }
+ 
+ void ProgramImpl::release_sequence_growth_entitlement(SequenceState& sequence) noexcept {
+@@ -3719,6 +3828,12 @@ void ProgramImpl::ordered_reset(SequenceState& sequence) {
+     sequence.text_kv_valid           = 0;
+     sequence.mtp_kv_valid            = 0;
+     sequence.dflash_context_frontier = 0;
++    sequence.ring_align_pending = false;
++    sequence.ring_issue_base    = 0;
++    sequence.ring_keep.clear();
++    sequence.ring_restore_order.clear();
++    sequence.ring_order_valid   = false;
++    sequence.ring_scored_mapped = 0;
+ }
+ 
+ 
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
+index 508cc74..b1f3933 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/materialization.cpp
+@@ -734,6 +734,23 @@ void ProgramImpl::prepare_consumed_source(MaterializationTransaction& transactio
+         }
+         target.addresses->set_checkpoint_requirement(target.address, target.frontier);
+     }
++    // fixbatch F11 (2026-12-18): the source bundle was just truncated to reuse_base; drop cached
++    // ring pages that are now outside the shrunken mapping (source hygiene; not the req#26 guard).
++    {
++        const std::uint32_t source_text_pages = kv_pages_for_frontier(details.reuse_base);
++        source.ring_keep.erase(
++            std::remove_if(source.ring_keep.begin(), source.ring_keep.end(),
++                           [&](std::uint32_t page) { return page >= source_text_pages; }),
++            source.ring_keep.end());
++        source.ring_restore_order.erase(
++            std::remove_if(source.ring_restore_order.begin(), source.ring_restore_order.end(),
++                           [&](std::uint32_t page) { return page >= source_text_pages; }),
++            source.ring_restore_order.end());
++        if (source.ring_scored_mapped > source_text_pages) {
++            source.ring_scored_mapped = source_text_pages;
++        }
++        if (source.ring_keep.empty()) { source.ring_order_valid = false; }
++    }
+     source.text_kv_valid = details.reuse_base;
+     if (speculative_backend == SpeculativeBackend::Mtp) {
+         source.mtp_kv_valid = backend_frontier_at(speculative_backend, details.reuse_base);
+diff --git a/src-tree/fusion-engine-src/src/ops/kvmem/kvmem_score.h b/src-tree/fusion-engine-src/src/ops/kvmem/kvmem_score.h
+index 8042a52..dde8409 100644
+--- a/src-tree/fusion-engine-src/src/ops/kvmem/kvmem_score.h
++++ b/src-tree/fusion-engine-src/src/ops/kvmem/kvmem_score.h
+@@ -182,6 +182,20 @@ inline std::uint64_t kvmem_score_consumed_seq() noexcept {
+ 
+ inline void kvmem_score_clear_selection() noexcept { kvmem_score_probe().kept.clear(); }
+ 
++// fixbatch S1/W1 (manifest v2.5 X1): called once per request at admission (prefill.cpp
++// start_sequence). Discards any pending score left by a previous request (e.g. cancelled/failed
++// before its aligned consume), aligns the issued/consumed counters so the next request's
++// owned_fresh can only see its own issue, and resets all published-selection state to clean.
++// Deliberately does NOT touch ring_keep/ring_scored_mapped (hysteresis belongs to context.cpp).
++inline void kvmem_score_drop_stale() noexcept {
++    KvMemScoreProbe& p = kvmem_score_probe();
++    p.consumed_seq = p.issued_seq;
++    p.pending_n_blocks = 0;
++    p.pending_q_used = 0;
++    p.scored_n_blocks = 0;
++    p.kept.clear();
++}
++
+ inline const std::vector<std::int32_t>& kvmem_score_selected_blocks() noexcept {
+     return kvmem_score_probe().kept;
+ }
+@@ -612,6 +626,13 @@ inline void kvmem_score_consume(const char* label, std::int32_t query_tokens,
+     scfg.recent_blocks = recent_tokens / p.block_tokens;
+     const KvMemSelectResult sel = ops::kvmem_select_blocks(scfg, p.score_host.data(), 0);
+     p.kept = sel.kept;
++    // fixbatch S1/P1: publish the score provenance for the content path. Empty selection
++    // publishes 0 so scored>0 implies kept non-empty. The single valid content-path condition
++    // remains (!kept.empty() && scored>0 && !scores.empty()); scored>0 alone never means a
++    // usable selection. (clear_selection can still leave the declared legal mix kept=empty/
++    // scored>0; the gate's short-circuit order protects it.)
++    p.scored_n_blocks = sel.kept.empty() ? 0 : nb;
++    if (!sel.kept.empty()) { p.scored_last_chunk = true; }   // optional, no readers in tree
+     std::fprintf(stderr, "kvmem_score: MODE consume_off=%d skip_sync=%d overpool_tokens=%lld n_blocks=%d",
+                  kvmem_score_consume_off() ? 1 : 0, kvmem_score_skip_sync() ? 1 : 0,
+                  kvmem_score_overpool_tokens(), p.n_blocks);
+diff --git a/src-tree/fusion-engine-src/tests/models/qwen3_5/test_ring_restore_order.cpp b/src-tree/fusion-engine-src/tests/models/qwen3_5/test_ring_restore_order.cpp
+new file mode 100644
+index 0000000..33574b5
+--- /dev/null
++++ b/src-tree/fusion-engine-src/tests/models/qwen3_5/test_ring_restore_order.cpp
+@@ -0,0 +1,141 @@
++#include "core/device.h"
++#include "models/qwen3_5/program/storage/host_kv_store.h"
++#include "models/qwen3_5/program/storage/kv_store.h"
++#include "models/qwen3_5/program/storage/state_store.h"
++
++#include "models/qwen3_5/state/state_image.h"
++
++#include <cuda_runtime.h>
++
++#include <cstdint>
++#include <exception>
++#include <iostream>
++#include <stdexcept>
++#include <string_view>
++#include <vector>
++
++namespace {
++
++namespace store = ninfer::models::qwen3_5::detail;
++
++int failures = 0;
++
++void expect(bool condition, std::string_view message) {
++    if (condition) { return; }
++    ++failures;
++    std::cerr << "FAIL: " << message << '\n';
++}
++
++bool cuda_unavailable(cudaError_t error) {
++    return error == cudaErrorNoDevice || error == cudaErrorInsufficientDriver;
++}
++
++bool contains_page(const std::vector<std::uint32_t>& pages, std::uint32_t page) {
++    for (const std::uint32_t candidate : pages) {
++        if (candidate == page) { return true; }
++    }
++    return false;
++}
++
++}  // namespace
++
++// Part 1: production helper add_seam_neighbors (context.cpp:1882, external linkage in detail).
++namespace ninfer::models::qwen3_5::detail {
++std::vector<std::uint32_t> add_seam_neighbors(std::vector<std::uint32_t> ranked,
++                                              std::uint32_t begin, std::uint32_t end,
++                                              std::uint32_t budget, std::uint32_t reach);
++}
++
++namespace {
++
++void test_seam_neighbor_forward_page() {
++    // Short ranked input: the helper breaks once out.size() >= budget (context.cpp:1900/1905/1907),
++    // so 1306 must be reached before the budget is exhausted.
++    const std::vector<std::uint32_t> forward =
++        store::add_seam_neighbors({1306}, 225, 1371, 540, 1);
++    expect(forward.size() <= 540, "forward neighbour result stays within budget");
++    expect(contains_page(forward, 1307), "end=1371 adds forward neighbour 1307 for ranked={1306}");
++    expect(forward == std::vector<std::uint32_t>({1306, 1307, 1305}),
++           "ranked={1306} expands to {1306, 1307, 1305}");
++
++    const std::vector<std::uint32_t> clamped =
++        store::add_seam_neighbors({1306}, 225, 1307, 540, 1);
++    expect(!contains_page(clamped, 1307), "end=1307 excludes forward neighbour 1307");
++    expect(clamped == std::vector<std::uint32_t>({1306, 1305}),
++           "ranked={1306} with end=1307 expands to {1306, 1305}");
++
++    const std::vector<std::uint32_t> multi =
++        store::add_seam_neighbors({225, 1306}, 225, 1371, 540, 1);
++    expect(contains_page(multi, 1307), "multi ranked={225, 1306} still adds 1307");
++    expect(multi == std::vector<std::uint32_t>({225, 226, 1306, 1307, 1305}),
++           "ranked={225, 1306} expands without crossing below begin 225");
++}
++
++void test_logical_page_out_of_range(ninfer::DeviceContext& device) {
++    ninfer::LayoutBuilder builder;
++    ninfer::DeviceKVPagePoolSpec page_spec{
++        .page_group_count = 8,
++        .geometry =
++            {
++                .page_tokens        = static_cast<std::uint32_t>(ninfer::kPagedKVPageSize),
++                .device_plane_order = ninfer::PagedKVPlaneOrder::PageMajor,
++                .planes = {{.dtype = ninfer::DType::BF16, .leading_extent = 8, .head_extent = 2}},
++            },
++    };
++    const ninfer::DeviceKVPagePoolLayout page_layout =
++        ninfer::plan_device_kv_page_pool(builder, page_spec);
++    const ninfer::KVExecutionTableLayout table_layout =
++        ninfer::plan_kv_execution_tables(builder, {.logical_page_capacity = 4, .table_rows = 2});
++    ninfer::DeviceArena arena(builder.finish(256));
++    const ninfer::DeviceSpan backing{arena.base(), arena.capacity()};
++    ninfer::DeviceKVPagePool physical_pages(backing, page_layout);
++    ninfer::KVExecutionTablePool physical_tables(backing, table_layout, physical_pages);
++    store::LogicalKVPageStore pages(physical_pages, physical_pages.capacity_pages() + 8U);
++    store::KVAddressSpaceStore addresses(pages, physical_tables, 4, 4);
++
++    const auto address = addresses.create_active(3, 0, {});
++    expect(address.has_value(), "active KV address allocation");
++    if (!address.has_value()) { return; }
++    addresses.ensure_mapped_to_tokens(*address, 65, device.stream);
++    device.synchronize();
++    const std::uint32_t mapped = addresses.mapped_pages(*address);
++    expect(mapped == 2, "fixture maps 2 pages (65 tokens)");
++
++    bool threw = false;
++    std::string_view message;
++    try {
++        (void)addresses.logical_page(*address, mapped);
++    } catch (const std::out_of_range& error) {
++        threw = true;
++        message = error.what();
++    }
++    expect(threw, "logical_page(page == mapped_pages) throws std::out_of_range");
++    expect(message.find("KV logical page is outside the address space") != std::string_view::npos,
++           "out_of_range carries the KV logical page message");
++}
++
++}  // namespace
++
++int main() {
++    test_seam_neighbor_forward_page();
++
++    int count                   = 0;
++    const cudaError_t count_err = cudaGetDeviceCount(&count);
++    if (cuda_unavailable(count_err) || count == 0) {
++        std::cout << "SKIP: no usable CUDA device (part2)\n";
++        if (failures == 0) { std::cout << "part1 ok\n"; }
++        return 77;
++    }
++    CUDA_CHECK(count_err);
++
++    try {
++        ninfer::DeviceContext device(0);
++        test_logical_page_out_of_range(device);
++        device.synchronize();
++    } catch (const std::exception& error) {
++        std::cerr << "FAIL: unexpected exception: " << error.what() << '\n';
++        return 1;
++    }
++    if (failures == 0) { std::cout << "ok\n"; }
++    return failures == 0 ? 0 : 1;
++}
+diff --git a/src-tree/fusion-engine-src/tests/models/qwen3_5/tests.cmake b/src-tree/fusion-engine-src/tests/models/qwen3_5/tests.cmake
+index 9a87b8a..b9bb7c4 100644
+--- a/src-tree/fusion-engine-src/tests/models/qwen3_5/tests.cmake
++++ b/src-tree/fusion-engine-src/tests/models/qwen3_5/tests.cmake
+@@ -181,3 +181,9 @@ ninfer_add_test(ninfer_qwen3_5_structured_round_test
+   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_structured_round.cpp"
+   LIBRARIES ninfer_model_runtime ninfer_core)
+ set_tests_properties(ninfer_qwen3_5_structured_round_test PROPERTIES SKIP_RETURN_CODE 77)
++
++ninfer_add_test(ninfer_qwen3_5_ring_restore_order_test
++  STANDALONE
++  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ring_restore_order.cpp"
++  LIBRARIES ninfer_model_runtime ninfer_core)
++set_tests_properties(ninfer_qwen3_5_ring_restore_order_test PROPERTIES SKIP_RETURN_CODE 77)
+-- 
+2.55.0.windows.4
+

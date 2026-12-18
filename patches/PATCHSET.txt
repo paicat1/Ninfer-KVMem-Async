@@ -166,3 +166,12 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-feat-serve-kvmem-ring.patch` sha256 `7ca038d3d9abb5eaf4f482397ed5f49b094907571d8ef41998a385673dc414e1`
+
+## 追加（publish_engine 20261218_234901）
+
+- 本节起 patches/*.patch 计数 = 62，PATCHSET_FINGERPRINT = `0EF038B8ABC71F52C0EC4640595E0BB5E3F7F6120A773DC46F60DDBC6CC147A9`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 3 份：
+  - `0001-feat-storage-demote-snapshot.patch` sha256 `5ef99ecfea465164384e416942a81f88fb1e1ff6e551ea4436ee8c95b1e6b97e`
+  - `0002-fix-kvmem-demote-spare.patch` sha256 `377091f5e757a16f47513d9cfb560911ddefa2feff533cce009511ae22ff6077`
+  - `0003-fix-kvmem-ring-KV.patch` sha256 `b0e787dffc12ba97081f6fb34077e2fddcbc82aabed5c2d8b35b58dd531a6c0e`

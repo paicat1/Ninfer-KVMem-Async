@@ -9404,3 +9404,4 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 
 **新发现/挂账**：①网络硬阻塞（直连/代理均 False），待网络恢复后按序补推 engine-main → main → publish 重入至 STEP 7；②E4 重入 STEP 5 NO-OP 盲区（已修，脚本备份 safety_backups/publish_engine_20261215_013435_pre-noop-fix-20261215.ps1）；③腐蚀真修复（方案 A DSH 压缩联动 / 方案 B 页序 invariant）待启动；④28 页异常（hidden−structural）、U8 backend、单发冷超池 invariant 挂账未动。
 - 引擎树发布机械化 20261215_231223：line-coder390@1ead1df 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+- 引擎树发布机械化 20261218_234901：line-coder390@c57438c 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

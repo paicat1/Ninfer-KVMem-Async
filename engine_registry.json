@@ -1,12 +1,22 @@
 [
 {
-    "label": "★★★现役 · 0A85319C（2026-12-14 · schema 信号通道）",
+    "label": "★★★现役 · E1752405（2026-12-18 · ring 恢复顺序 + KV 截断 clamp）",
+    "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
+    "tags": ["现役", "E1752405", "ring恢复顺序", "KV截断clamp"],
+    "note": "2026-12-18 转正。sha16 E17524050F24D166，size=691,522,560 B；source=engine-src c57438c（修复 ring 恢复顺序与 KV 截断后映射不一致，含 F1-F13 与两处 text 侧 ring clamp）；replaced=0A85319C。编译门：HEADER-GUARD-CLEAN / BUILD-EXIT=0 / ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）/ DEPLOY-DLLS OK files=16。两处 clamp 无实机观测。",
+    "status": "生产",
+    "added": "2026-12-18",
+    "replaced_by": "",
+    "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"
+  },
+  {
+    "label": "已归档 · 0A85319C（2026-12-14 · schema 信号通道）",
     "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
     "tags": ["现役", "0A85319C", "schema信号通道", "usage.context"],
-    "note": "2026-12-14 转正。sha16 0A85319C09466A4F，size=691,355,136 B；source=engine-src 07ad913ec70b2734（dd76577 已 amend 为 07ad913ec70b2734…）；replaced=9F21AE87。验证：L1 leg A 200 verified + 前缀共享超池 200（usage.context 16 字段+context_status 帧+C=1 fail-closed）。",
-    "status": "生产",
+    "note": "2026-12-14 转正。sha16 0A85319C09466A4F，size=691,355,136 B；source=engine-src 07ad913ec70b2734（dd76577 已 amend 为 07ad913ec70b2734…）；replaced=9F21AE87。验证：L1 leg A 200 verified + 前缀共享超池 200（usage.context 16 字段+context_status 帧+C=1 fail-closed）。2026-12-18 退位（replaced_by=E1752405）；封存副本 engine\\lineage\\ninfer-serve-0A85319C-20261214.exe。",
+    "status": "已归档",
     "added": "2026-12-14",
-    "replaced_by": "",
+    "replaced_by": "E1752405",
     "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"
   },
   {

@@ -9405,3 +9405,15 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 **新发现/挂账**：①网络硬阻塞（直连/代理均 False），待网络恢复后按序补推 engine-main → main → publish 重入至 STEP 7；②E4 重入 STEP 5 NO-OP 盲区（已修，脚本备份 safety_backups/publish_engine_20261215_013435_pre-noop-fix-20261215.ps1）；③腐蚀真修复（方案 A DSH 压缩联动 / 方案 B 页序 invariant）待启动；④28 页异常（hidden−structural）、U8 backend、单发冷超池 invariant 挂账未动。
 - 引擎树发布机械化 20261215_231223：line-coder390@1ead1df 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261218_234901：line-coder390@c57438c 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §283 在役件转正：0A85319C → E1752405（2026-12-18 23:5x）
+
+**数字**：engine-src c57438c（修复 ring 恢复顺序与 KV 截断后映射不一致：含 F1-F13 与两处 text 侧 ring clamp）；现役 ninfer-serve.exe sha256=E17524050F24D16676864A3A68798301E219AD5F15554DEB0E920CD165A6777D、size=691,522,560 B；旧件 0A85319C 备份 `_safety_backups\ninfer-serve_20261218_235538_pre-E1752405-promote-20261218.exe`；lineage 封存副本 `ninfer-serve-E1752405-20261218.exe`、`ninfer-serve-0A85319C-20261214.exe`；engine_registry.json 现役条改 E1752405、0A85319C 标已归档（replaced_by=E1752405）；launcher L64 行内 sha 改 E17524050F24D166 并补转正注释行。
+
+**阶段原因**：round11 两处 text 侧 clamp 加固已提交（c57438c）并发布（engine-main c66899f / main eba3cc7，2026-12-18 23:49）；用户令更新启动器以启动实机测试。
+
+**Δ对基线**：0A85319C（12-14 schema 信号通道版）→ E1752405（12-18 ring 恢复顺序 + KV 截断 clamp 版）。
+
+**解决结论**：文件层转正完成（现役位/lineage/登记册/启动器注释）；两处 clamp 无实机观测；实机验证待发起；启动器 GUI 起服路径未接 start_guard 契约门（既有挂账）。
+
+**新发现/挂账**：无新增；原挂账不变。

@@ -9417,3 +9417,16 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 **解决结论**：文件层转正完成（现役位/lineage/登记册/启动器注释）；两处 clamp 无实机观测；实机验证待发起；启动器 GUI 起服路径未接 start_guard 契约门（既有挂账）。
 
 **新发现/挂账**：无新增；原挂账不变。
+## §284 启动器实机口径 + 契约 R1/R2 定稿 + clamp 定向探针三轮（2026-12-19 00:0x-09:1x）
+
+**数字**：全天 5 个 commit 全部推送——ccc3f71（启动器 DEFAULTS/⑤预设改 Coder390 84k 实机口径，KV_ENV SINK 5120→14400、SCORE_BUDGET 131072→262144、显式 OVERPOOL 230400）；e2a841c+d6416a6（launcher_param_audit.py 参数对账门接入 commit/push，基线=fixdsh4 22 CLI/3 flags/15 env）；f2a77d0（start_contract.json 对齐 R1/R2：SINK 14400、SCORE_BUDGET 262144、删 DEMOTE_PROFILE 键，治理基线重建外锚→99004E26F611E2A9）；f29445d（契约 _source 注释行同步 R1/R2 姿态 + start_ledger 补录 7 条起服台账，基线重建外锚→5020FAEAE1830EA8）。定向 clamp 探针 3 轮（PrivateContinuations 2/2/4，prompt 90K→360K）：请求全部 done、0×HTTP 500、0×invariant failure、0×logic_error、[diag] trunc=0、restore_guard=0；planner 每轮看到 drop 候选（checkpoint_drops=2/evict=1）但 stop=insufficient_expected_gain=未执行。
+
+**阶段原因**：E1752405 转正后验证两处 round11 text ring clamp（prefill.cpp:425-449 / checkpoint_recovery.cpp:753-769）能否实机触发；用户逐轮授权（「那你跑一轮」→「DSH测试完了」→「跑」→「不专门触发了」）。
+
+**Δ对基线**：契约由 12-11 口径（SWIFT 115.2k + 34,560 检索，SINK 5120/BUDGET 131072 为 12-10 档）→ R1/R2 生产姿态（SINK 14400 / BUDGET 262144 / OVERPOOL 230400 显式入表）；启动器默认由⑤旧档（swift/81.92k 池）→ Coder390 84k 实机口径；起服台账 12-19 当天 10 条全量入册（launcher×3 + clamp 探针/恢复×7，全带 diff_reason）。
+
+**解决结论**：探针判定——三轮加压只到 planner 决策层（seal 路径触发、drop 未执行），两处 clamp 未被实机观测，根因判断为 OVERPOOL 230400 host-backed 复用扛住超池、页面压力未落到 checkpoint drop；按预登记不无限加轮。用户裁决**终止专门触发路线**：clamp 定格为「代码在役（E1752405/c57438c）、实机未观测、单测未做」，planner gain 判定不改（源码变更未批）。f29445d 提交被 approval-package 与 governance-tamper 两道门先后拦截，均按门自身出口合法过闸（审批包落盘 + 基线重建记录在案）。
+
+**新发现**：① 治理基线重建有现成轮子 `scripts\governance\gov_baseline_revise.py`（--reason 必填/默认干跑 --apply 落地/--stamp，自动侦测漂移条目+重算外锚，12-12 定稿；07:46 那次重建即用它）——09:03 那次重建 CB 未先找到它而手搓一次性脚本（work\data\20261219\gov_rehash_source_sync.py，归档保留），属违反「有轮子别造新轮子」，根因=搜索范围漏 scripts\*.py；**今后基线重建一律走 gov_baseline_revise.py**。② engine_ctl 起 clamp 探针档时默认把 SINK/BUDGET 拉回 5120/131072（08:35 clamp_probe 条），需显式 -Env 覆盖；嵌套 -File 传 -Env 会发生值拼接（08:38 probe2 条如实留痕）。
+
+**挂账**：① 两处 clamp 的单测路线未做（build-test-ring 已删，重建约 17 分钟冷编，用户未批）；② 启动器 GUI 起服路径未接 start_guard（既有，未闭）；③ start_contract.json `_note` 12-11 `_source` 行已随 f29445d 同步（销 12-19 早间挂账）。

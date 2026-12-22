@@ -2386,6 +2386,40 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
     }
 }
 
+void ProgramImpl::drain_pending_demotes(bool wait) noexcept {
+    const bool kProfile = demote_profile_enabled();
+    const double t0 = kProfile ? demote_profile_now_ms() : 0.0;
+    const auto drain = [&](PendingDemoteRing* ring, LogicalKVPageStore* pages) {
+        if (ring == nullptr || pages == nullptr) { return; }
+        try {
+            while (ring->live > 0) {
+                PendingDemote* slot = ring->retire_slot();
+                const std::uint32_t claimed = slot->claimed_pages;
+                retire_pending_demote(*slot, *pages, wait);
+                ring->claimed_pages -= claimed;
+                ring->pop();
+            }
+        } catch (...) {}
+    };
+    drain(pending_demote_text_.get(), text_kv_pages.get());
+    drain(pending_demote_backend_.get(), backend_kv_pages.get());
+    if (kProfile) {
+        const std::uint32_t free_pages = [&] {
+            if (text_kv_pages == nullptr) { return 0U; }
+            const auto& pool = text_kv_pages->physical_pool();
+            return pool.usable_pages() > pool.allocated_pages()
+                ? pool.usable_pages() - pool.allocated_pages() : 0U;
+        }();
+        const double ms = demote_profile_now_ms() - t0;
+        std::fprintf(stderr,
+            "[ninfer] ensure profile: retire=%.2fms demote=0.00ms settle=0.00ms total=%.2fms "
+            "live=%u need=0 free=%u backend_live=%u drain=1\n",
+            ms, ms,
+            pending_demote_text_ ? pending_demote_text_->live : 0U, free_pages,
+            pending_demote_backend_ ? pending_demote_backend_->live : 0U);
+    }
+}
+
 std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresses,
                                                    LogicalKVPageStore& pages,
                                                    const KVAddressSpaceHandle& address,

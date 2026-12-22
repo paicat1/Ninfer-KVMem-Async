@@ -616,6 +616,7 @@ FinishResult ProgramImpl::finish(SequenceHandle sequence) noexcept {
     SequenceState& state                   = active_sequence(lane);
     const std::uint32_t continuation_index = active_continuations[lane];
     if (request.lifecycle != Lifecycle::Finishable) { return out; }
+    drain_pending_demotes(/*wait=*/true);
     if (hybrid_) {
         // Hybrid mode retains context in the prefix index, never as a catalogued continuation.
         out.timings     = request.timings;
@@ -800,6 +801,7 @@ AbortResult ProgramImpl::abort(SequenceHandle sequence) noexcept {
     if (request.lifecycle == Lifecycle::Pending || request.lifecycle == Lifecycle::Empty) {
         return out;
     }
+    drain_pending_demotes(/*wait=*/true);
     SequenceState& state = active_sequence(lane);
     const std::uint32_t continuation_index = active_continuations[lane];
     if (hybrid_) {

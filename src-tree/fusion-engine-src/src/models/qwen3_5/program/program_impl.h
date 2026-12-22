@@ -1190,6 +1190,13 @@ private:
     // `wait` = true blocks on the context fence (depth-1 v2 semantics); false requires the fence
     // already queried ready (v2.1 non-blocking retire -- same-stream FIFO makes it sound).
     void retire_pending_demote(PendingDemote& slot, LogicalKVPageStore& pages, bool wait);
+    // Drain ALL live pending-demote slots of both stores (wait for copy -> publish ->
+    // release pin + drop device replica -> pop). Called at request finish/abort so a
+    // catalogued continuation / released lane never carries source_pins into the next
+    // admission (where materialization victim release would reject it). Request-end
+    // only; step-to-step overlap stays non-blocking for live decode.
+    // Checking 2026-12-22: per-ring try/catch; observation reports both rings.
+    void drain_pending_demotes(bool wait) noexcept;
     std::vector<TokenId> materialization_ledger_;
     qwen3_5::detail::ResidentPrefixIdentity materialization_identity_;
     qwen3_5::detail::PrefixShortlistDigests materialization_prefix_digests_;

@@ -182,3 +182,10 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-fix-serve-verification_status-restore-A.patch` sha256 `6b9ed7c95f6eae99702f6af0574f2e8a7a7b7f422ffad87cf4684989deeef864`
+
+## 追加（publish_engine 20261223_074018）
+
+- 本节起 patches/*.patch 计数 = 64，PATCHSET_FINGERPRINT = `B7C441577B2A17F2A245BDAF7AC506BF723A18BE903021B98D1D9A675F716622`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-fix-kvmem-drain-pending-demote-batches-at-request-fi.patch` sha256 `61746582ea9e1312c729e861823d11abb19cd7a44f57b3f21ceecea434867de0`

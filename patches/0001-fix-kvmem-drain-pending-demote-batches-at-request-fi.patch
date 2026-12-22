@@ -1,0 +1,109 @@
+From 81b90cf375622eaa4314626bf176bb3abd62748b Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Wed, 23 Dec 2026 07:02:09 +0800
+Subject: [PATCH] fix(kvmem): drain pending demote batches at request finish
+ and abort
+
+Drain all live pending demote slots of the text and backend rings at
+ProgramImpl::finish and ProgramImpl::abort, retires each slot with wait
+enabled so the copy is published before source pins are released and
+device replicas are dropped.
+
+This keeps published continuations and released lanes free of pending
+source pins when the next request materializes a sequence and tries to
+evict a cached continuation.
+
+With NINFER_DEMOTE_PROFILE set, emit a drain=1 profile line reporting
+both ring live counts and elapsed drain time.
+---
+ .../src/models/qwen3_5/program/program_impl.h |  7 ++++
+ .../qwen3_5/program/storage/context.cpp       | 34 +++++++++++++++++++
+ .../qwen3_5/program/transactions/commit.cpp   |  2 ++
+ 3 files changed, 43 insertions(+)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+index 598bfdc..d9cbeb8 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+@@ -1190,6 +1190,13 @@ private:
+     // `wait` = true blocks on the context fence (depth-1 v2 semantics); false requires the fence
+     // already queried ready (v2.1 non-blocking retire -- same-stream FIFO makes it sound).
+     void retire_pending_demote(PendingDemote& slot, LogicalKVPageStore& pages, bool wait);
++    // Drain ALL live pending-demote slots of both stores (wait for copy -> publish ->
++    // release pin + drop device replica -> pop). Called at request finish/abort so a
++    // catalogued continuation / released lane never carries source_pins into the next
++    // admission (where materialization victim release would reject it). Request-end
++    // only; step-to-step overlap stays non-blocking for live decode.
++    // Checking 2026-12-22: per-ring try/catch; observation reports both rings.
++    void drain_pending_demotes(bool wait) noexcept;
+     std::vector<TokenId> materialization_ledger_;
+     qwen3_5::detail::ResidentPrefixIdentity materialization_identity_;
+     qwen3_5::detail::PrefixShortlistDigests materialization_prefix_digests_;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index 3fb8f69..67b0398 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -2386,6 +2386,40 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
+     }
+ }
+ 
++void ProgramImpl::drain_pending_demotes(bool wait) noexcept {
++    const bool kProfile = demote_profile_enabled();
++    const double t0 = kProfile ? demote_profile_now_ms() : 0.0;
++    const auto drain = [&](PendingDemoteRing* ring, LogicalKVPageStore* pages) {
++        if (ring == nullptr || pages == nullptr) { return; }
++        try {
++            while (ring->live > 0) {
++                PendingDemote* slot = ring->retire_slot();
++                const std::uint32_t claimed = slot->claimed_pages;
++                retire_pending_demote(*slot, *pages, wait);
++                ring->claimed_pages -= claimed;
++                ring->pop();
++            }
++        } catch (...) {}
++    };
++    drain(pending_demote_text_.get(), text_kv_pages.get());
++    drain(pending_demote_backend_.get(), backend_kv_pages.get());
++    if (kProfile) {
++        const std::uint32_t free_pages = [&] {
++            if (text_kv_pages == nullptr) { return 0U; }
++            const auto& pool = text_kv_pages->physical_pool();
++            return pool.usable_pages() > pool.allocated_pages()
++                ? pool.usable_pages() - pool.allocated_pages() : 0U;
++        }();
++        const double ms = demote_profile_now_ms() - t0;
++        std::fprintf(stderr,
++            "[ninfer] ensure profile: retire=%.2fms demote=0.00ms settle=0.00ms total=%.2fms "
++            "live=%u need=0 free=%u backend_live=%u drain=1\n",
++            ms, ms,
++            pending_demote_text_ ? pending_demote_text_->live : 0U, free_pages,
++            pending_demote_backend_ ? pending_demote_backend_->live : 0U);
++    }
++}
++
+ std::uint32_t ProgramImpl::demote_kv_pages_to_host(KVAddressSpaceStore& addresses,
+                                                    LogicalKVPageStore& pages,
+                                                    const KVAddressSpaceHandle& address,
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
+index 5b297b9..d33efbf 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
+@@ -616,6 +616,7 @@ FinishResult ProgramImpl::finish(SequenceHandle sequence) noexcept {
+     SequenceState& state                   = active_sequence(lane);
+     const std::uint32_t continuation_index = active_continuations[lane];
+     if (request.lifecycle != Lifecycle::Finishable) { return out; }
++    drain_pending_demotes(/*wait=*/true);
+     if (hybrid_) {
+         // Hybrid mode retains context in the prefix index, never as a catalogued continuation.
+         out.timings     = request.timings;
+@@ -800,6 +801,7 @@ AbortResult ProgramImpl::abort(SequenceHandle sequence) noexcept {
+     if (request.lifecycle == Lifecycle::Pending || request.lifecycle == Lifecycle::Empty) {
+         return out;
+     }
++    drain_pending_demotes(/*wait=*/true);
+     SequenceState& state = active_sequence(lane);
+     const std::uint32_t continuation_index = active_continuations[lane];
+     if (hybrid_) {
+-- 
+2.55.0.windows.4
+

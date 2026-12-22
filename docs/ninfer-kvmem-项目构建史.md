@@ -9483,3 +9483,4 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 **新发现/挂账**：⑥ source_snapshot 源码血统（修法待批）。
 
 > 处置优先级：⑥ > ⑤（⑤ 改判无动作，⑥ 有修法待批）。
+- 引擎树发布机械化 20261223_074018：line-coder390@81b90cf 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

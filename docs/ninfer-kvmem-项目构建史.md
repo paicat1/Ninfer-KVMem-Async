@@ -9448,7 +9448,7 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 
 **数字**：现役 ninfer-serve.exe sha256=5E8D15D1A72582D07FB4668B20FBCA5FC3B5B3246D6E8167BEF8855BB897E37D、size=691,522,560 B（源 build-out\build-1208a\apps\ninfer-serve.exe，12-21 21:15:29，BUILD_LEDGER 已记）；旧件 E1752405 备份 `_safety_backups\ninfer-serve_20261222_105830_pre-5E8D15D1-promote-20261222.exe`；lineage 封存副本 `engine\lineage\ninfer-serve-5E8D15D1-20261222.exe`；DLL 16 件与 build-out 全同（0 差异，未动）。
 
-**阶段原因**：用户裁决「定 A」（12-21）——`usage.context.verification_status` 判定式回退 12-14 O1「restore 执行健康」语义：`verified = (excess_restore_max == 0U) && !instrument_mismatch && !retrieval_inactive`（engine-src 仅 openai_chat_response.cpp +7/−4：注释 + 判定式；根因为 kRingSlackPages=8 与 12-15 的 ≤2 判据冲突）。12-22 B′ 取证：DSH 压缩路径上旧件 D06F4A15 复发 `KV logical page is outside the address space`（req#33，HTTP 500）；新件 5E8D15D1 同会话 257 请求 verified 257/257、0 500/invariant。
+**阶段原因**：用户裁决「定 A」（12-21）——`usage.context.verification_status` 判定式回退 12-14 O1「restore 执行健康」语义：`verified = (excess_restore_max == 0U) && !instrument_mismatch && !retrieval_inactive`（engine-src 仅 openai_chat_response.cpp +7/−4：注释 + 判定式；根因为 kRingSlackPages=8 与 12-15 的 ≤2 判据冲突）。12-22 B′ 取证：DSH 会话续推中旧件 D06F4A15 复发 `KV logical page is outside the address space`（req#33，118K 上下文，266 messages，started 后 179ms 准入期失败，HTTP 500）；触发路径与 12-17 的 209K 压缩请求不同，属同一 invariant 的另一条路径。新件 5E8D15D1 同会话 257 请求 verified 257/257、0 500/invariant。
 
 **Δ对基线**：E1752405（12-18 ring 恢复顺序 + KV 截断 clamp）→ 5E8D15D1（同源 c57438c + 工作树判定式改动；只影响响应 usage.context.verification_status 字段）。
 

@@ -9454,5 +9454,32 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 
 **解决结论**：文件层转正完成（现役位/lineage/登记册/启动器注释/构建史）；engine-src 改动本地提交；主仓提交含转正 + 台账 + 语义边界文档；push 走 smart_push（origin main）。
 
-**新发现/挂账**：无新增；§285 五条挂账不变。
+**新发现/挂账**：见 §287（订正；含新增 ⑥）。
 - 引擎树发布机械化 20261222_110704：line-coder390@7d6af46 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §287 挂账状态订正与新增项（2026-12-22）
+
+**数字**：本节无新构建、无新 exe、无新回归数据。基数：§285 挂账 ①–⑤（5 条）+ 新增 ⑥（1 条）。台账 = `docs\01-构建与发布\BUILD_LEDGER.jsonl`（下称 BUILD_LEDGER）。TWICE B 计划时间线 3 点：2026-11-27 登记（BUILD_LEDGER L47/L48 与 L49/L50 各为一对同 sha 重复登记：pair A = 8A8E7FFE(691,140,096) / pair B = 5CB1340D(691,578,880)）→ 2026-12-06 删除（仅 5CB1340D 有 deleted 行：`_safety_backups\exe_lineage_20261127\MANIFEST.txt` L11 `deleted 2026-12-06 (cleanup): ninfer-serve.exe.20261127_093520 (sha16=5CB1340D6D47CEFA)`）→ 2026-12-22 核实（`build-out\build-1208a.rel1_20261127_091957` 不存在；`build-out\build-1208a\apps\ninfer-serve.exe` 已是 12-21 21:15 的 5E8D15D1；`engine\lineage\` 下 `MANIFEST.md`（21,591 B）/ `MANIFEST.txt`（42,898 B，165 行）均只有文本登记（文本登记 ≠ 二进制副本）、无 pair A/B 二进制副本；`engine\lineage\` 顶层 exe 清单（16 个）：5E8D15D1 / E1752405 / 767A5A9D / 0A85319C / 7E1618F8 / 5C976DFB / A03182D0 / FIXA / PG3 / RC1/2/3/6/7/8 / G2_default_depth1（无 8A8E7FFE / 5CB1340D）；`engine\lineage\apps-archive\`：9 个旧 exe + README.md；`engine\lineage\retired\INDEX.md`；按字节大小检索：`find . -xdev -type f \( -size 691140096c -o -size 691578880c \) -print`，cwd=`J:\ninfer-kvmem`，exit=0，stdout 0 行 ⇒ 工作区全树（-xdev，不跨文件系统）无 pair A 8A8E7FFE / pair B 5CB1340D 的二进制；未含工作区外路径）。BUILD_LEDGER L120–L151（2026-12-10 13:17:47 ~ 2026-12-21 21:15:46）共 32 条：`purpose=auto` 29 条（`source_snapshot.files` 均为 3 项），无一条含「双份归档 + 行为判据」；非 auto 3 条 = L125 / L127（scatter 诊断）与 L146（12-16 D3 seal 767A5A9D，顶层 `build_twice_policy: same-source semantic reproduction: three source file hashes identical; …`，非 §251 三件套）。
+
+**阶段原因**：12-21 定 A 后 `usage.context.verification_status` 的判定式固定为 `verified = (excess_restore_max == 0U) && !instrument_mismatch && !retrieval_inactive`（engine-src `src-tree\fusion-engine-src\src\serve\openai_chat_response.cpp:208`）；§285 挂账③ 的「阈值≤2 无标定」指 excess_hidden 判据的 ≤2，随定 A 作废（`instrument_mismatch` 的 `identity_diff_max>2` 常量仍在该腿中，但该腿恒 0 永不触发）。12-22 B′ 取证：旧件 D06F4A15（BUILD_LEDGER L148）的 `source_snapshot.files["src/models/qwen3_5/program/storage/context.cpp"]`=`ba61a0e7acb892d9`，不对应 engine-src 任何提交的 `src-tree\fusion-engine-src\src\models\qwen3_5\program\storage\context.cpp`（engine-src 分支 line-coder390：`git log --format=%H -- src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp` 28 个提交、27 个不同 hash 中无此值；8995405 实算 `3f671bd1…`，c57438c 与当前实算 `ccbbfeb3…`），暴露台账无源码血统；§286 末句「无新增；§285 五条挂账不变」已失实，于本节订正。
+
+**Δ对基线**：无二进制 / 无数字变化；文档：§286 末句 1 行订正 + 本节新增。
+
+**解决结论**（编号沿用 §285；状态逐条）：
+
+| # | 项 | 状态 |
+|---|---|---|
+| ① | 两处 round11 clamp（engine-src `src-tree\fusion-engine-src\src\models\qwen3_5\program\prefill.cpp:432-449` / `src-tree\fusion-engine-src\src\models\qwen3_5\program\planning\checkpoint_recovery.cpp:754-769`）实机未观测、单测未做 | 未闭（不变） |
+| ② | P0/P1 测量入库 | 未闭；「库」未定义（§285 数字段已录主要 P0/P1 量化：STEP3 88K×3、p0cal、p0s4、STEP5 三变体、p0d88/d247、ri3*、soak1b 等） |
+| ③ | verified 信号链 | **未闭**（性质变更：由「阈值待标定」变为「判据构造退化」）。12-21 定 A 已把判定式由 excess_hidden 轴改回 restore 轴（engine-src `src-tree\fusion-engine-src\src\serve\openai_chat_response.cpp:208`；此为已发生的改动，不属本挂账闭合）；`identity_diff_max>2` 为构造恒等、永不触发，`instrument_mismatch` 仅剩 `geometry_missing && span!=0` 一条未标定腿（engine-src `src-tree\fusion-engine-src\src\serve\generation_service.cpp:699`）；`quality_grade=full` 仅表示 `structural==0`，不代表 `hidden==0`（engine-src `src-tree\fusion-engine-src\src\serve\openai_chat_response.cpp:212`） |
+| ④ | 质量度量 | 未闭（P2）；最小可行 = 既有字段聚合的「上下文交付代理指标」；答案质量需金标集立项 |
+| ⑤ | TWICE | **改判**（非关闭）：逐字节复现在本工具链不成立（§251 六/七）；sha 锁定有登记（BUILD_LEDGER L49/L50）；行为判据有实测（§251 §八：5CB1340D 冷池 178.3s ALL3_PASS / 池满二次 273.3s ALL3_PASS）；**该套判据只在 2026-11-27 那一对件（8A8E7FFE / 5CB1340D）上执行过一次，未成常规流程**（BUILD_LEDGER L120–L151 32 条无一条含该三件套）；双份归档失效（`_safety_backups\exe_lineage_20261127\MANIFEST.txt` L11 = deleted 2026-12-06 仅记 5CB1340D；8A8E7FFE 无 deleted 行、现无实物；两件按大小全树检索 0 命中 ⇒ 二进制无留存；`engine/lineage/MANIFEST.txt` 165 行内 `deleted` 0 命中）→ 不可重演；`engine/lineage/MANIFEST.txt` L85/L86 登记行仍在（行留文件不在） |
+| ⑥ | **source_snapshot 源码血统**（新增） | 未闭：`tools\archive_build_output.ps1` L19 记 engine-src HEAD、L32-36 记 3 文件 hash、L52 组装 `source_snapshot{base_commit, files}`；5E8D15D1 的改动文件 engine-src `src-tree\fusion-engine-src\src\serve\openai_chat_response.cpp`（sha16 `14ce0f08ffcbd161`）不在 `source_snapshot.files`（3 项，BUILD_LEDGER L151）内；D06F4A15 的 `source_snapshot.files`（BUILD_LEDGER L148）记 `context.cpp`=`ba61a0e7acb892d9`，该值不对应 engine-src 任何提交的 `src-tree\fusion-engine-src\src\models\qwen3_5\program\storage\context.cpp`（触及该文件的 28 个提交、27 个不同 hash 中无此值；当前该文件实算 `ccbbfeb3d2c24344`）；12-18 两件（L149/L150）`source_snapshot.base_commit=8995405` 滞后（c57438c 提交于 12-18 23:02）。修法待批（改 archive_build_output.ps1：记 HEAD + `git status --porcelain` + 全树 hash 清单文件 sha256） |
+
+**关联（既有未闭，非本节新增，原文不动）**：启动器 GUI 起服路径未接 start_guard（§284 挂账②、硬规则 §13 未覆盖①）；§13 未覆盖②（KV_ENV 静态表 NINFER_KV_WINDOW=81920 直载路径）；§283 挂账③④（腐蚀真修复方案 A/B 待启动；28 页异常 / U8 backend / 单发冷超池 invariant）；挂账主表增量止于 四-AU（11-21，本节起以 §287 为挂账状态口径）；冷预填充慢（池满 126–147 tok/s vs 空池 1.0–1.9k，机理未定案）。
+
+**新发现**：TWICE B 计划双份归档 12-06 已删（`_safety_backups\exe_lineage_20261127\MANIFEST.txt` L11 有 deleted 行；`_safety_backups\DELETE_LEDGER.jsonl` 以 grep -E 模式 `8A8E7FFE|5CB1340D` 查 0 命中，删除台账未记这两件）；5E8D15D1 自身是 snapshot 缺例；D06F4A15 `src-tree\fusion-engine-src\src\models\qwen3_5\program\storage\context.cpp` 无提交对应；§285 挂账③ 旧措辞作废；§285 挂账⑤「§251 后无新进展记录」以本节为准。
+
+**新发现/挂账**：⑥ source_snapshot 源码血统（修法待批）。
+
+> 处置优先级：⑥ > ⑤（⑤ 改判无动作，⑥ 有修法待批）。

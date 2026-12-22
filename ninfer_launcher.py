@@ -61,9 +61,10 @@ ENGINE_DIR  = os.path.dirname(ENGINE)
 #   换代链：108016D2（12-06）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15）→ 5C976DFB（12-11 20:05 起）→ 9F21AE87（12-12 11:24 起）。
 # 2026-12-12（9F21AE87 转正）：req#160 scatter 500 根因修复件上位（MTP overlay chunk 边界 off-by-one；
 #   交叉审核双侧收敛：原条件重放 312 msgs/media 23/200K done+scatter-shape 0，详构建史 §280）。
-ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 E17524050F24D166
+ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 5E8D15D1A72582D0
 # 2026-12-14（0a85319c 转正）：现役位更新为 schema 版
 # 2026-12-18（e1752405 转正）：现役位更新为 ring 恢复顺序 + KV 截断 clamp 版（c57438c）
+# 2026-12-22（5E8D15D1 转正）：现役位更新为 定A 版（verified 判据回归 restore 轴，c57438c + 判定式）
 # 2026-10-31：16 个 DLL（libcurl/z/cublas/avcodec…）只在 self-built-20261008\；lineage\ 件零 DLL。
 # 启动器直跑 lineage\*.exe 时必须把 DLL 目录放进 PATH，否则加载器报 libcurl.dll / z.dll 缺失。
 DLL_DIR = os.path.join(ROOT, "engine", "self-built-20261008")

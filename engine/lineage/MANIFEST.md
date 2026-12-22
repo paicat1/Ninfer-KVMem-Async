@@ -93,7 +93,8 @@
 | 5C976DFB-pre9F21AE87 | 在役位 5C976DFB | `ninfer-serve-5C976DFB-pre9F21AE87-20261212.exe` | 659.3 | `5C976DFBBDB7E8E15A6278992457C21C7E0CAF511A50115DA1CCD11B628B5CDE` |
 | 9F21AE87（2026-12-12 转正，2026-12-14 退位） | 在役位 9F21AE87（退位；备份 `_safety_backups\ninfer-serve_20261214_201205_pre-schema-promote-20261214.exe`） | `self-built-20261008\ninfer-serve.exe`（现役；归档副本 `_safety_backups\exe_lineage_20261212\ninfer-serve.exe.20261212_102525`，台账 MANIFEST.txt:143） | 659.3 | `9F21AE87158F7B538AFE0E70CBBAF9FA81CC48A27EDF32B0E81FF521943D357E` |
 | 0A85319C（2026-12-14 转正，2026-12-18 退位） | 在役位 0A85319C（退位；备份 `_safety_backups\ninfer-serve_20261218_235538_pre-E1752405-promote-20261218.exe`） | `ninfer-serve-0A85319C-20261214.exe` | 659.3 | `0A85319C09466A4F4905CE46AAE0143173B68C1FE0E166D958C163CC126CB192` |
-| E1752405（现役 2026-12-18） | 在役位 E1752405 | `self-built-20261008\ninfer-serve.exe`（现役；归档副本 `ninfer-serve-E1752405-20261218.exe`） | 659.5 | `E17524050F24D16676864A3A68798301E219AD5F15554DEB0E920CD165A6777D` |
+| E1752405（2026-12-18 转正，2026-12-22 退位） | 在役位 E1752405（退位；备份 `_safety_backups\ninfer-serve_20261222_105830_pre-5E8D15D1-promote-20261222.exe`） | `ninfer-serve-E1752405-20261218.exe` | 659.5 | `E17524050F24D16676864A3A68798301E219AD5F15554DEB0E920CD165A6777D` |
+| 5E8D15D1（现役 2026-12-22） | 在役位 5E8D15D1 | `self-built-20261008\ninfer-serve.exe`（现役；归档副本 `ninfer-serve-5E8D15D1-20261222.exe`） | 659.5 | `5E8D15D1A72582D07FB4668B20FBCA5FC3B5B3246D6E8167BEF8855BB897E37D` |
 | 767A5A9D（候选封存 2026-12-16） | 现役位 0A85319C（未动；转正待批次 3） | `ninfer-serve-767A5A9D-20261216.exe` | 659.3 | `767A5A9D330CF33782C8C207AB24F63D652D4F7368C7112D7F023D19C48BEF68` |
 
 ## 附录 A：全量 sha 底账（2026-10-31 实测）
@@ -158,7 +159,7 @@
 - 引擎树发布机械化 20261201_080528：line-coder390@00db30d 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261202_070943：line-coder390@c0add99 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 
-- 2026-12-02 注记：件 `8E437B71`（2026-11-23 自建件，size 1,334,855,680）的可用副本为 `engine\self-built-20261008\infer-serve.exe`，sha256 实测一致（8E437B712AC06CDF...）。lineage 目录内无该件独立副本，引用时以上述路径为准。
+- 2026-12-02 注记：件 `8E437B71`（2026-11-23 自建件，size 1,334,855,680）的可用副本为 `engine\self-built-20261008\ninfer-serve.exe`，sha256 实测一致（8E437B712AC06CDF...）。lineage 目录内无该件独立副本，引用时以上述路径为准。
 - 引擎树发布机械化 20261203_204204：line-coder390@eaeeab7 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261204_040250：line-coder390@5266006 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
 - 引擎树发布机械化 20261209_205046：line-coder390@3413ad8 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

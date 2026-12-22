@@ -9443,3 +9443,15 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 **新发现**：① 12-15 STEP3 88K×3 稳定失败（page=80 sink 边界首块 bad_order → invariant → HTTP 500 ≈144–147s 慢失败）；excess 轴/字段两处争议（缺 planned 键）催生 usage.context 16→17 键。② 12-16 批次1 D2 复编不复现（build id 差异），V0 未复现 → V1 premise_unmet → V2 observe_only_continue；漂移哨兵异常（V3/V2 1.194/1.196，环境漂移，根因未定位）。③ 12-17 DSH R1 500 根因 thread_local g_restore_order；CB 更正 req#135 有 WARN（台账初记「无 WARN」）。④ 12-18 round9 shrink 归因：S1 admission 收缩已 2 次、S2 未触发（CB 更正此前口径）。
 
 **挂账**：① 两处 round11 clamp 无实机观测、改动后单测产物未做（§284 已再记）；② P0/P1 测量结果未入库（台账有起服记录）；③ verified 信号链半盲待 P0（identity_diff_max 恒 0、阈值≤2 无标定、geometry_missing 腿未标定——见 12-21 v5 报告 §五）；④ 质量度量未见入库；⑤ TWICE 未闭合（§251 后无新进展记录）。
+
+## §286 在役件转正：E1752405 → 5E8D15D1（2026-12-22 10:5x）
+
+**数字**：现役 ninfer-serve.exe sha256=5E8D15D1A72582D07FB4668B20FBCA5FC3B5B3246D6E8167BEF8855BB897E37D、size=691,522,560 B（源 build-out\build-1208a\apps\ninfer-serve.exe，12-21 21:15:29，BUILD_LEDGER 已记）；旧件 E1752405 备份 `_safety_backups\ninfer-serve_20261222_105830_pre-5E8D15D1-promote-20261222.exe`；lineage 封存副本 `engine\lineage\ninfer-serve-5E8D15D1-20261222.exe`；DLL 16 件与 build-out 全同（0 差异，未动）。
+
+**阶段原因**：用户裁决「定 A」（12-21）——`usage.context.verification_status` 判定式回退 12-14 O1「restore 执行健康」语义：`verified = (excess_restore_max == 0U) && !instrument_mismatch && !retrieval_inactive`（engine-src 仅 openai_chat_response.cpp +7/−4：注释 + 判定式；根因为 kRingSlackPages=8 与 12-15 的 ≤2 判据冲突）。12-22 B′ 取证：DSH 压缩路径上旧件 D06F4A15 复发 `KV logical page is outside the address space`（req#33，HTTP 500）；新件 5E8D15D1 同会话 257 请求 verified 257/257、0 500/invariant。
+
+**Δ对基线**：E1752405（12-18 ring 恢复顺序 + KV 截断 clamp）→ 5E8D15D1（同源 c57438c + 工作树判定式改动；只影响响应 usage.context.verification_status 字段）。
+
+**解决结论**：文件层转正完成（现役位/lineage/登记册/启动器注释/构建史）；engine-src 改动本地提交；主仓提交含转正 + 台账 + 语义边界文档；push 走 smart_push（origin main）。
+
+**新发现/挂账**：无新增；§285 五条挂账不变。

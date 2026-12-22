@@ -1,12 +1,22 @@
 [
 {
-    "label": "★★★现役 · E1752405（2026-12-18 · ring 恢复顺序 + KV 截断 clamp）",
+    "label": "★★★现役 · 5E8D15D1（2026-12-22 · 定A：verified 判据回归 restore 轴）",
+    "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
+    "tags": ["现役", "5E8D15D1", "verified定A", "restore轴"],
+    "note": "2026-12-22 转正。sha16 5E8D15D1A72582D0，size=691,522,560 B；source=engine-src c57438c + 工作树（openai_chat_response.cpp +7/−4：verified 判据回归 restore 轴，excess_restore_max==0）；replaced=E1752405。编译门：BUILD-EXIT=0 / ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）/ DEPLOY-DLLS OK files=16。12-21/22 DSH 实机 257 请求 verified 257/257、0 500/invariant；同会话旧件 D06F4A15 复发 KV invariant 500。",
+    "status": "生产",
+    "added": "2026-12-22",
+    "replaced_by": "",
+    "preset": "⑤ Coder390 · MTP k3（84k · 实机口径）"
+  },
+  {
+    "label": "已归档 · E1752405（2026-12-18 · ring 恢复顺序 + KV 截断 clamp）",
     "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
     "tags": ["现役", "E1752405", "ring恢复顺序", "KV截断clamp"],
-    "note": "2026-12-18 转正。sha16 E17524050F24D166，size=691,522,560 B；source=engine-src c57438c（修复 ring 恢复顺序与 KV 截断后映射不一致，含 F1-F13 与两处 text 侧 ring clamp）；replaced=0A85319C。编译门：HEADER-GUARD-CLEAN / BUILD-EXIT=0 / ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）/ DEPLOY-DLLS OK files=16。两处 clamp 无实机观测。",
-    "status": "生产",
+    "note": "2026-12-18 转正。sha16 E17524050F24D166，size=691,522,560 B；source=engine-src c57438c（修复 ring 恢复顺序与 KV 截断后映射不一致，含 F1-F13 与两处 text 侧 ring clamp）；replaced=0A85319C。编译门：HEADER-GUARD-CLEAN / BUILD-EXIT=0 / ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）/ DEPLOY-DLLS OK files=16。两处 clamp 无实机观测。2026-12-22 退位（replaced_by=5E8D15D1）；备份 `_safety_backups\\ninfer-serve_20261222_105830_pre-5E8D15D1-promote-20261222.exe`；归档副本 engine\\lineage\\ninfer-serve-E1752405-20261218.exe。",
+    "status": "已归档",
     "added": "2026-12-18",
-    "replaced_by": "",
+    "replaced_by": "5E8D15D1",
     "preset": "⑤ Coder390 · MTP k3（84k · 实机口径）"
   },
   {

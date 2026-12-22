@@ -29,6 +29,40 @@ if ($Log -and (Test-Path -LiteralPath $Log)) {
   if ($m) { $buildExit = $m.Line.Trim() }
 }
 $srcRoot = Join-Path $root 'engine-src\src-tree\fusion-engine-src'
+# ---- ⑥ (2026-12-22 挂账⑥ 修法): 源码血统 = HEAD + 工作树脏状态 + 全树 hash 清单 ----
+$headFull = ''
+try { $headFull = (git -C (Join-Path $root 'engine-src') rev-parse HEAD) } catch {}
+$dirtyList = @()
+try { $dirtyList = @(git -C (Join-Path $root 'engine-src') status --porcelain) } catch {}
+$treeListName = 'SRC_HASH_LIST_' + $stamp + '.txt'
+$treeListPath = Join-Path $destDir $treeListName
+$treeLines = New-Object System.Collections.Generic.List[string]
+if (Test-Path -LiteralPath $srcRoot) {
+  $excl = @('\.cache\', '\.git\', '\.vs\', '\build\', '\out\')
+  $items = @(Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
+    $relx = $_.FullName.Substring($srcRoot.Length)
+    $skip = $false
+    foreach ($x in $excl) { if ($relx -like ('*' + $x + '*')) { $skip = $true; break } }
+    -not $skip
+  })
+  $fulls = [string[]]@($items | ForEach-Object { $_.FullName })
+  if ($fulls.Length -gt 1) { [Array]::Sort($fulls, [System.StringComparer]::Ordinal) }
+  foreach ($full in $fulls) {
+    try {
+      $h = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLower()
+      $rel = $full.Substring($srcRoot.Length).TrimStart('\').Replace('\','/')
+      $treeLines.Add($h + '  ' + $rel)
+    } catch {}
+  }
+}
+$treeCount = $treeLines.Count
+$treeSha = 'MISSING'
+try {
+  [System.IO.File]::WriteAllText($treeListPath, (($treeLines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+  $treeSha = (Get-FileHash -LiteralPath $treeListPath -Algorithm SHA256).Hash.ToLower()
+} catch { Write-Host ('SRC-HASH-LIST-FAIL: ' + $_.Exception.Message) }
+Write-Host ('SRC-HASH-LIST: ' + $treeListName + '  count=' + $treeCount + '  sha256=' + $treeSha)
+if ($dirtyList.Count -gt 0) { Write-Host ('SRC-DIRTY: ' + $dirtyList.Count + ' path(s)') }
 $snapFiles = @(
   'src\ops\kvmem\kvmem_score.h',
   'src\models\qwen3_5\program\storage\context.cpp',
@@ -49,11 +83,20 @@ $rec = [ordered]@{
   mtime           = (Get-Item -LiteralPath $Source).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
   build_exit      = $buildExit
   purpose         = 'auto'
-  source_snapshot = [ordered]@{ base_commit = $head; files = $snap }
+  source_snapshot = [ordered]@{
+    base_commit             = $head
+    base_commit_full        = $headFull
+    worktree_dirty_count    = $dirtyList.Count
+    worktree_dirty          = @($dirtyList | Select-Object -First 50)
+    files                   = $snap
+    tree_hash_manifest      = $treeSha
+    tree_hash_manifest_path = $treeListName
+    tree_hash_count         = $treeCount
+  }
 }
 $ledgerDir = Split-Path -Parent $ledger
 if (-not (Test-Path $ledgerDir)) { New-Item -ItemType Directory -Force -Path $ledgerDir | Out-Null }
-[System.IO.File]::AppendAllText($ledger, ($rec | ConvertTo-Json -Compress -Depth 4) + "`n", (New-Object System.Text.UTF8Encoding($false)))
+[System.IO.File]::AppendAllText($ledger, ($rec | ConvertTo-Json -Compress -Depth 6) + "`n", (New-Object System.Text.UTF8Encoding($false)))
 Write-Host ('LEDGER-APPEND: ' + $ledger)
 
 # ---- H-4 (2026-12-05): 归档件只读 ----

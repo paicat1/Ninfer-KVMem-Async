@@ -175,3 +175,10 @@
   - `0001-feat-storage-demote-snapshot.patch` sha256 `5ef99ecfea465164384e416942a81f88fb1e1ff6e551ea4436ee8c95b1e6b97e`
   - `0002-fix-kvmem-demote-spare.patch` sha256 `377091f5e757a16f47513d9cfb560911ddefa2feff533cce009511ae22ff6077`
   - `0003-fix-kvmem-ring-KV.patch` sha256 `b0e787dffc12ba97081f6fb34077e2fddcbc82aabed5c2d8b35b58dd531a6c0e`
+
+## 追加（publish_engine 20261222_110704）
+
+- 本节起 patches/*.patch 计数 = 63，PATCHSET_FINGERPRINT = `23082A01D43CE1DFF5BD133EE4E15A294B94D9BB968F355EE0646236578B229D`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-fix-serve-verification_status-restore-A.patch` sha256 `6b9ed7c95f6eae99702f6af0574f2e8a7a7b7f422ffad87cf4684989deeef864`

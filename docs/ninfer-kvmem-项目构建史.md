@@ -9455,3 +9455,4 @@ bitwise 档每 token 搬运 3.56 GB（29 KiB × 120K，H2D 单向）；按 §一
 **解决结论**：文件层转正完成（现役位/lineage/登记册/启动器注释/构建史）；engine-src 改动本地提交；主仓提交含转正 + 台账 + 语义边界文档；push 走 smart_push（origin main）。
 
 **新发现/挂账**：无新增；§285 五条挂账不变。
+- 引擎树发布机械化 20261222_110704：line-coder390@7d6af46 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

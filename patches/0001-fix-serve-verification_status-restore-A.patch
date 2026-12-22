@@ -1,0 +1,49 @@
+From 7d6af4673d8decc12e323bd1fae47d5d6f545db9 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Tue, 22 Dec 2026 11:02:39 +0800
+Subject: [PATCH] =?UTF-8?q?fix(serve):=20verification=5Fstatus=20=E5=88=A4?=
+ =?UTF-8?q?=E6=8D=AE=E5=9B=9E=E5=BD=92=20restore=20=E8=BD=B4=EF=BC=88?=
+ =?UTF-8?q?=E5=AE=9A=20A=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../src/serve/openai_chat_response.cpp                | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp b/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
+index d0cb53a..6a980b7 100644
+--- a/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
++++ b/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
+@@ -198,12 +198,14 @@ Json tool_calls_json(const std::vector<ToolCall>& calls, bool include_index) {
+ Json usage_json(const CompletionUsage& usage) {
+     const int cached_tokens = std::clamp(usage.cached_tokens, 0, usage.prompt_tokens);
+     const std::uint32_t structural = usage.context_structural_hidden;
+-    // 2026-12-15（四方定稿）：verified = (excess_hidden_max<=2) && !instrument_mismatch && !retrieval_inactive；
+-    //   excess_restore_max 降为 restore 质量指标仅展示；structural=span−usable_pool 同源。
++    // 2026-12-21（用户裁决「定 A」，取回 12-14 O1 语义）：verified = 执行健康护栏
++    //   restore 无亏空 && 恒等式自检未破 && 检索未失活；不宣称上下文完整（完整/截断看 quality_grade）。
++    //   N7（retrieval_inactive）为 12-15 引入、非 12-14 原文，保留作执行健康守卫（定义见下）。
++    //   注：excess_hidden_max 仅展示（overpool 时 ≥ ring slack 8，见 context.cpp kRingSlackPages）。
+     const bool retrieval_inactive =
+         usage.context_hidden_max > 0U &&
+         (usage.retrieve_budget_pages == 0U || usage.retrieve_planned_pages == 0U);
+-    const bool verified = (usage.excess_hidden_max <= 2U) && !usage.instrument_mismatch &&
++    const bool verified = (usage.excess_restore_max == 0U) && !usage.instrument_mismatch &&
+                           !retrieval_inactive;
+     Json context{
+         {"verification_status", verified ? "verified" : "unverified"},
+@@ -257,7 +259,8 @@ CompletionUsage usage_from(const GenerationOutcome& outcome) {
+     // structural = max(0, span − (pool − sink))；pool 几何缺失时按 0 记并置 instrument_mismatch。
+     const std::uint32_t span = outcome.context_span_pages;
+     // 2026-12-15 Part A：structural 的 pool 输入改用 State usable_pages 同源（capacity−lent_pages，实测 lent=0）。
+-    //   hidden − structural ≡ usable − resident（可用容量未驻留数；定名待槽级对账）。
++    //   span ≥ pool 时 hidden − structural ≡ usable − resident（可用容量未驻留数）；span < pool 不成立。
++    //   ring slack：context.cpp kRingSlackPages = 8U（设计留槽）→ overpool 时 excess_hidden ≥ 8，仅展示。
+     const std::uint32_t pool_usable = outcome.context_pool_pages;
+     usage.context_structural_hidden =
+         pool_usable != 0U ? (span > pool_usable ? span - pool_usable : 0U) : 0U;
+-- 
+2.55.0.windows.4
+

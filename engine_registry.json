@@ -1,12 +1,22 @@
 [
 {
-    "label": "★★★现役 · 5E8D15D1（2026-12-22 · 定A：verified 判据回归 restore 轴）",
+    "label": "★★★现役 · FACF1D19（2026-12-23 · R2 500 修法：finish/abort 收割 pending demote）",
     "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
-    "tags": ["现役", "5E8D15D1", "verified定A", "restore轴"],
-    "note": "2026-12-22 转正。sha16 5E8D15D1A72582D0，size=691,522,560 B；source=engine-src c57438c + 工作树（openai_chat_response.cpp +7/−4：verified 判据回归 restore 轴，excess_restore_max==0）；replaced=E1752405。编译门：BUILD-EXIT=0 / ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）/ DEPLOY-DLLS OK files=16。12-21/22 DSH 实机 257 请求 verified 257/257、0 500/invariant；同会话旧件 D06F4A15 复发 KV invariant 500。",
+    "tags": ["现役", "FACF1D19", "R2-500-fix", "drain-pending-demote"],
+    "note": "2026-12-23 转正。sha16 FACF1D190DF9BA33，size=691,264,512 B；source=engine-src 81b90cf（c57438c + 定A 7d6af46 + R2 500 修法 81b90cf：drain_pending_demotes at finish/abort；build engine-rc1-7e14453-46-g7d6af46-dirty）；replaced=5E8D15D1。编译门：BUILD-EXIT=0 / ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）/ DEPLOY-DLLS OK files=16。验证：P0fix-B1-640 与 E1-B1-r2 各 3/3 请求 200、0 500/invariant，D0 合并判 D0-C（确定性弱短产）；E2-B1-1344-r1 单请求 200（探索样本，n=1）。",
     "status": "生产",
-    "added": "2026-12-22",
+    "added": "2026-12-23",
     "replaced_by": "",
+    "preset": "⑤ Coder390 · MTP k3（84k · 实机口径）"
+  },
+  {
+    "label": "已归档 · 5E8D15D1（2026-12-22 · 定A：verified 判据回归 restore 轴）",
+    "path": "J:\\ninfer-kvmem\\engine\\self-built-20261008\\ninfer-serve.exe",
+    "tags": ["已归档", "5E8D15D1", "verified定A", "restore轴"],
+    "note": "2026-12-22 转正。sha16 5E8D15D1A72582D0，size=691,522,560 B；source=engine-src c57438c + 工作树（openai_chat_response.cpp +7/−4：verified 判据回归 restore 轴，excess_restore_max==0）；replaced=E1752405。编译门：BUILD-EXIT=0 / ARCH-GATE OK（384×sm_120a / 0 sm_86 / 0 ptx）/ DEPLOY-DLLS OK files=16。12-21/22 DSH 实机 257 请求 verified 257/257、0 500/invariant；同会话旧件 D06F4A15 复发 KV invariant 500。2026-12-23 退位（replaced_by=FACF1D19）；归档副本 engine\\lineage\\ninfer-serve-5E8D15D1-20261222.exe。D0-B1-r1 与 P0-B1-640 两次实测 R2 HTTP 500。",
+    "status": "已归档",
+    "added": "2026-12-22",
+    "replaced_by": "FACF1D19",
     "preset": "⑤ Coder390 · MTP k3（84k · 实机口径）"
   },
   {

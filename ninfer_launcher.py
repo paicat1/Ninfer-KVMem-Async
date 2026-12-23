@@ -61,10 +61,11 @@ ENGINE_DIR  = os.path.dirname(ENGINE)
 #   换代链：108016D2（12-06）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15）→ 5C976DFB（12-11 20:05 起）→ 9F21AE87（12-12 11:24 起）。
 # 2026-12-12（9F21AE87 转正）：req#160 scatter 500 根因修复件上位（MTP overlay chunk 边界 off-by-one；
 #   交叉审核双侧收敛：原条件重放 312 msgs/media 23/200K done+scatter-shape 0，详构建史 §280）。
-ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 5E8D15D1A72582D0
+ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 FACF1D190DF9BA33
 # 2026-12-14（0a85319c 转正）：现役位更新为 schema 版
 # 2026-12-18（e1752405 转正）：现役位更新为 ring 恢复顺序 + KV 截断 clamp 版（c57438c）
 # 2026-12-22（5E8D15D1 转正）：现役位更新为 定A 版（verified 判据回归 restore 轴，c57438c + 判定式）
+# 2026-12-23（FACF1D19 转正）：现役位更新为 R2 500 修法版（drain_pending_demotes at finish/abort，build -46-g7d6af46-dirty）
 # 2026-10-31：16 个 DLL（libcurl/z/cublas/avcodec…）只在 self-built-20261008\；lineage\ 件零 DLL。
 # 启动器直跑 lineage\*.exe 时必须把 DLL 目录放进 PATH，否则加载器报 libcurl.dll / z.dll 缺失。
 DLL_DIR = os.path.join(ROOT, "engine", "self-built-20261008")
@@ -101,13 +102,12 @@ def _registry_seed():
     #  ③ label/时间/大小等冗长实况不再拼进下拉（见 engine_display），选中件实况在状态行展示。
     _VARIANTS = os.path.join(ROOT, "engine", "variants")
     return [
-        {"label": "★★★现役 · 9F21AE87（20261212 · req#160 scatter 500 根因修复）",
+        {"label": "★★★现役 · FACF1D19（2026-12-23 · R2 500 修法：finish/abort 收割 pending demote）",
          "path": ENGINE_SELF,
-         "tags": ["现役", "9F21AE87", "req160修复", "overlay-staging外提"],
-         "note": "2026-12-12 11:24 部署至现役位。sha16 0A85319C09466A4F，691,355,136 B；含 req#160 根因修复（workspace.h overlay 分配门外提 + text.cpp staging 外提，MTP overlay chunk 边界 off-by-one）。"
-                 "换代链：5CB1340D（11-27 B 计划）→ 108016D2（12-06）→ E73A1558（12-09）→ A03182D0（12-09 19:15）→ 5C976DFB（12-11 20:05）→ 9F21AE87（12-12 11:24）。",
-         "status": "生产", "added": "2026-12-12", "replaced_by": "",
-         "preset": "② SWIFT · MTP k3（★默认生产 · 115.2k · struct 161.4）"},
+         "tags": ["现役", "FACF1D19", "R2-500-fix", "drain-pending-demote"],
+         "note": "2026-12-23 转正。sha16 FACF1D190DF9BA33，size=691,264,512 B；source=engine-src 81b90cf（c57438c + 定A 7d6af46 + R2 500 修法：drain_pending_demotes at finish/abort；build engine-rc1-7e14453-46-g7d6af46-dirty）；replaced=5E8D15D1。",
+         "status": "生产", "added": "2026-12-23", "replaced_by": "",
+         "preset": "⑤ Coder390 · MTP k3（84k · 实机口径）"},
         {"label": "★offi · 官方链 14.44 + 符号（判决件 · 20261019）",
          "path": os.path.join(ROOT, "engine", "lineage", "ninfer-serve-RC3.exe"),
          "tags": ["判决件", "官方链", "符号", "384×sm_120a"],
@@ -2003,7 +2003,7 @@ class LauncherApp:
                                       font=("Microsoft YaHei UI", 9))
         self.engine_cb.pack(side="left", padx=(4, 0), fill="x", expand=True)
         self.engine_cb.bind("<<ComboboxSelected>>", self._on_engine_select)
-        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=9F21AE87（2026-12-12，req#160 scatter 500 根因修复）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
+        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=FACF1D19（2026-12-23，R2 500 修法：finish/abort 收割 pending demote）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
 
         # ---- 主体：左参数 / 右预览 ----
         body = tk.Frame(main, bg=self.bg)

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -2171,6 +2172,12 @@ std::uint32_t ProgramImpl::demote_other_addresses_to_host(KVAddressSpaceStore& a
 }
 
 namespace {
+// 2026-12-23 batch-1 A1: count of exceptions swallowed by drain_pending_demotes' ring loops
+// (previously `catch (...) {}` was silent). Printed alongside both rings' live counts.
+std::atomic<std::uint64_t> g_drain_exception_count{0};
+// 2026-12-23 batch-2 A2: count of finish/abort returns before drain_pending_demotes while a
+// pending-demote ring still had live slots (observation only; see ProgramImpl::note_drain_skip).
+std::atomic<std::uint64_t> g_drain_skip_count{0};
 // LOCAL (挂账44): shared demote-path profile helpers (NINFER_DEMOTE_PROFILE=1 arms; zero cost off).
 bool demote_profile_enabled() {
     static const bool enabled = [] {
@@ -2386,23 +2393,47 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
     }
 }
 
+void ProgramImpl::note_drain_skip(const char* site, const char* reason) noexcept {
+    const std::uint32_t text_live =
+        pending_demote_text_ ? pending_demote_text_->live : 0U;
+    const std::uint32_t backend_live =
+        pending_demote_backend_ ? pending_demote_backend_->live : 0U;
+    if (text_live > 0U || backend_live > 0U) {
+        ++g_drain_skip_count;
+        std::fprintf(stderr,
+                     "[ninfer] drain-skip: site=%s reason=%s text_live=%u backend_live=%u\n",
+                     site, reason, text_live, backend_live);
+    }
+}
+
 void ProgramImpl::drain_pending_demotes(bool wait) noexcept {
     const bool kProfile = demote_profile_enabled();
     const double t0 = kProfile ? demote_profile_now_ms() : 0.0;
     const auto drain = [&](PendingDemoteRing* ring, LogicalKVPageStore* pages) {
         if (ring == nullptr || pages == nullptr) { return; }
         try {
-            while (ring->live > 0) {
-                PendingDemote* slot = ring->retire_slot();
-                const std::uint32_t claimed = slot->claimed_pages;
-                retire_pending_demote(*slot, *pages, wait);
-                ring->claimed_pages -= claimed;
-                ring->pop();
-            }
-        } catch (...) {}
+            drain_pending_ring_loop(ring, [&](PendingDemote& slot) {
+                retire_pending_demote(slot, *pages, wait);
+            });
+        } catch (...) {
+            const std::uint64_t exceptions = ++g_drain_exception_count;
+            std::fprintf(stderr,
+                         "[ninfer] drain-exception: count=%llu text_live=%u backend_live=%u\n",
+                         static_cast<unsigned long long>(exceptions),
+                         pending_demote_text_ ? pending_demote_text_->live : 0U,
+                         pending_demote_backend_ ? pending_demote_backend_->live : 0U);
+        }
     };
     drain(pending_demote_text_.get(), text_kv_pages.get());
     drain(pending_demote_backend_.get(), backend_kv_pages.get());
+    const std::uint32_t text_live_after =
+        pending_demote_text_ ? pending_demote_text_->live : 0U;
+    const std::uint32_t backend_live_after =
+        pending_demote_backend_ ? pending_demote_backend_->live : 0U;
+    if (text_live_after > 0U || backend_live_after > 0U) {
+        std::fprintf(stderr, "[ninfer] drain-residual: text_live=%u backend_live=%u\n",
+                     text_live_after, backend_live_after);
+    }
     if (kProfile) {
         const std::uint32_t free_pages = [&] {
             if (text_kv_pages == nullptr) { return 0U; }
@@ -2412,8 +2443,7 @@ void ProgramImpl::drain_pending_demotes(bool wait) noexcept {
         }();
         const double ms = demote_profile_now_ms() - t0;
         std::fprintf(stderr,
-            "[ninfer] ensure profile: retire=%.2fms demote=0.00ms settle=0.00ms total=%.2fms "
-            "live=%u need=0 free=%u backend_live=%u drain=1\n",
+            "[ninfer] ensure profile: retire=%.2fms total=%.2fms live=%u free=%u backend_live=%u\n",
             ms, ms,
             pending_demote_text_ ? pending_demote_text_->live : 0U, free_pages,
             pending_demote_backend_ ? pending_demote_backend_->live : 0U);

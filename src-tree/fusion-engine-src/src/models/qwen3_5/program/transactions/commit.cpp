@@ -609,13 +609,17 @@ DiscardResult ProgramImpl::abort_pending(PendingBatch&& pending) noexcept {
 FinishResult ProgramImpl::finish(SequenceHandle sequence) noexcept {
     FinishResult out;
     if (has_context_transaction() || pending_transaction_ || !valid_sequence(sequence)) {
+        note_drain_skip("finish", "guard");
         return out;
     }
     const std::uint32_t lane               = ContractAccess::lane(sequence).value;
     RequestControl& request                = requests[lane];
     SequenceState& state                   = active_sequence(lane);
     const std::uint32_t continuation_index = active_continuations[lane];
-    if (request.lifecycle != Lifecycle::Finishable) { return out; }
+    if (request.lifecycle != Lifecycle::Finishable) {
+        note_drain_skip("finish", "lifecycle");
+        return out;
+    }
     drain_pending_demotes(/*wait=*/true);
     if (hybrid_) {
         // Hybrid mode retains context in the prefix index, never as a catalogued continuation.
@@ -794,11 +798,13 @@ bool ProgramImpl::salvage_continuation(SequenceState& state, RequestControl& req
 AbortResult ProgramImpl::abort(SequenceHandle sequence) noexcept {
     AbortResult out;
     if (has_context_transaction() || pending_transaction_ || !valid_sequence(sequence)) {
+        note_drain_skip("abort", "guard");
         return out;
     }
     const std::uint32_t lane = ContractAccess::lane(sequence).value;
     RequestControl& request  = requests[lane];
     if (request.lifecycle == Lifecycle::Pending || request.lifecycle == Lifecycle::Empty) {
+        note_drain_skip("abort", "lifecycle");
         return out;
     }
     drain_pending_demotes(/*wait=*/true);

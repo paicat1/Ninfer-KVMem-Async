@@ -578,6 +578,22 @@ struct RequestControl {
     }
 };
 
+// 2026-12-23 batch-1 (A6 testable drain loop): retires the ring's front slot, releases its
+// claimed pages and pops while live > 0. ProgramImpl itself needs a DeviceContext and a full
+// execution::Parameters / SequencePlanImpl to construct, so the drain loop lives here and is
+// exercised by tests/models/qwen3_5/test_drain_pending_ring.cpp with a fake ring.
+template <typename Ring, typename Retire>
+inline void drain_pending_ring_loop(Ring* ring, Retire&& retire) {
+    if (ring == nullptr) { return; }
+    while (ring->live > 0) {
+        auto* slot = ring->retire_slot();
+        const std::uint32_t claimed = slot->claimed_pages;
+        retire(*slot);
+        ring->claimed_pages -= claimed;
+        ring->pop();
+    }
+}
+
 class ProgramImpl {
 public:
     struct PressureRecoveryScratch {
@@ -1196,7 +1212,11 @@ private:
     // admission (where materialization victim release would reject it). Request-end
     // only; step-to-step overlap stays non-blocking for live decode.
     // Checking 2026-12-22: per-ring try/catch; observation reports both rings.
+    // wait=true at both call sites (2026-12-23 audit); kept for future partial drains
     void drain_pending_demotes(bool wait) noexcept;
+    // 2026-12-23 batch-2 A2: observation-only; reports live pending-demote slots when a
+    // finish/abort return precedes drain_pending_demotes (no control-flow change).
+    void note_drain_skip(const char* site, const char* reason) noexcept;
     std::vector<TokenId> materialization_ledger_;
     qwen3_5::detail::ResidentPrefixIdentity materialization_identity_;
     qwen3_5::detail::PrefixShortlistDigests materialization_prefix_digests_;

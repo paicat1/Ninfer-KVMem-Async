@@ -74,6 +74,8 @@ param(
 
     [int]$Draft = 3,
 
+    [int]$PrefillChunk = 512,   # 2026-12-24 B5 A/B: prefill chunk override (default 512; positive multiple of 128)
+
     [ValidateSet('cpu','resident','overlay','off')][string]$Vision = 'overlay',
 
     [string]$Extra = '',
@@ -494,7 +496,7 @@ $cliArgs = @(
 
     '--cuda-graph-allowance-mib', [string]$Graph, '--kv-dtype', $KvDtype,
 
-    '--host-kv-mib', '16384', '--prefill-chunk', '512',
+    '--host-kv-mib', '16384', '--prefill-chunk', [string]$PrefillChunk,
 
     '--spec', $Spec, '--draft-tokens', [string]$Draft
 

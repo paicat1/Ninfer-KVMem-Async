@@ -1,0 +1,134 @@
+From b69da79b539f99bf1ff0185523e9bd5e83f353eb Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Thu, 24 Dec 2026 02:41:34 +0800
+Subject: [PATCH] =?UTF-8?q?feat(kvmem):=20C2=20=E5=8F=8C=E7=9B=B2=E5=8C=BA?=
+ =?UTF-8?q?=E5=B1=95=E7=A4=BA=E5=AD=97=E6=AE=B5=20span=5Funfilled=5Fpages?=
+ =?UTF-8?q?=20=E4=B8=8E=20A5=20retire=20=E5=B0=BE=E5=BB=B6=E8=BF=9F=20p50/?=
+ =?UTF-8?q?p95=20=E9=87=87=E9=9B=86?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../qwen3_5/program/storage/context.cpp       | 54 +++++++++++++++++++
+ .../src/serve/openai_chat_response.cpp        | 13 +++++
+ 2 files changed, 67 insertions(+)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index 80ebe83..2495b5c 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -2191,6 +2191,56 @@ double demote_profile_now_ms() {
+                std::chrono::steady_clock::now().time_since_epoch())
+         .count();
+ }
++// 2026-12-24 batch-3 A5: retire_pending_demote tail-latency histogram (synchronize + publish +
++// release/drop, per slot). Fixed 6-bucket histogram over upper edges 0.01/0.1/1/10/100 ms;
++// armed by the same NINFER_DEMOTE_PROFILE=1 gate, zero cost when off. p50/p95 are bucket upper
++// bounds (the >100 ms bucket reports the observed max). One summary line at sample 1 and every
++// 256 samples; samples cover every retire_pending_demote call site (drain loop + ensure_ring_room).
++struct RetireLatencyHistogram {
++    static constexpr std::uint32_t kBuckets     = 6U;
++    static constexpr std::uint64_t kReportEvery = 256U;
++    std::uint64_t counts[kBuckets] = {0, 0, 0, 0, 0, 0};
++    std::uint64_t samples          = 0;
++    double max_ms                  = 0.0;
++};
++RetireLatencyHistogram g_retire_latency;
++double retire_latency_percentile_ms(const RetireLatencyHistogram& hist, std::uint32_t percent) {
++    static constexpr double kEdges[5] = {0.01, 0.1, 1.0, 10.0, 100.0};
++    if (hist.samples == 0U) { return 0.0; }
++    const std::uint64_t target = (hist.samples * percent + 99U) / 100U;
++    const std::uint64_t rank   = target == 0U ? 1U : target;
++    std::uint64_t cumulative   = 0U;
++    for (std::uint32_t i = 0; i < RetireLatencyHistogram::kBuckets; ++i) {
++        cumulative += hist.counts[i];
++        if (cumulative >= rank) {
++            return (i + 1U < RetireLatencyHistogram::kBuckets) ? kEdges[i] : hist.max_ms;
++        }
++    }
++    return hist.max_ms;
++}
++void retire_latency_record(double ms) {
++    static constexpr double kEdges[5] = {0.01, 0.1, 1.0, 10.0, 100.0};
++    const double value = ms > 0.0 ? ms : 0.0;
++    std::uint32_t bucket = RetireLatencyHistogram::kBuckets - 1U;
++    for (std::uint32_t i = 0; i < 5U; ++i) {
++        if (value <= kEdges[i]) {
++            bucket = i;
++            break;
++        }
++    }
++    ++g_retire_latency.counts[bucket];
++    ++g_retire_latency.samples;
++    if (value > g_retire_latency.max_ms) { g_retire_latency.max_ms = value; }
++    if (g_retire_latency.samples != 1U &&
++        g_retire_latency.samples % RetireLatencyHistogram::kReportEvery != 0U) {
++        return;
++    }
++    std::fprintf(stderr,
++                 "[ninfer] retire latency: samples=%llu p50=%.2fms p95=%.2fms\n",
++                 static_cast<unsigned long long>(g_retire_latency.samples),
++                 retire_latency_percentile_ms(g_retire_latency, 50U),
++                 retire_latency_percentile_ms(g_retire_latency, 95U));
++}
+ // Ring-block segment profile (2026-10-13): armed by the SAME NINFER_DEMOTE_PROFILE=1 gate as the
+ // 挂账44 helpers above; zero cost when off. "other" = entry-to-entry total minus the five segments,
+ // so a run where no segment owns the time is visible instead of silent.
+@@ -2374,6 +2424,9 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
+         slot.reservation.reset();
+         slot.handles.clear();
+         slot.submitted = false;
++        if (demote_profile_enabled()) {
++            retire_latency_record(demote_profile_now_ms() - t_wait0);
++        }
+         return;
+     }
+     slot.reservation.reset();
+@@ -2390,6 +2443,7 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
+         std::fprintf(stderr, "[ninfer] demote profile: retire wait=%.2fms publish+drop=%.2fms\n",
+                      t_wait1 - t_wait0,
+                      demote_profile_now_ms() - t_wait1);
++        retire_latency_record(demote_profile_now_ms() - t_wait0);
+     }
+ }
+ 
+diff --git a/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp b/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
+index 6a980b7..6f99e8c 100644
+--- a/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
++++ b/src-tree/fusion-engine-src/src/serve/openai_chat_response.cpp
+@@ -195,6 +195,16 @@ Json tool_calls_json(const std::vector<ToolCall>& calls, bool include_index) {
+     return output;
+ }
+ 
++// 2026-12-24 batch-3 C2: display-only diagnostic (double-blind indicator).
++// span fits the usable pool yet part of the span is not resident -> neither verified
++// nor quality_grade reports it; expose the unfilled part as its own display field.
++std::uint32_t compute_span_unfilled_pages(std::uint32_t span_pages, std::uint32_t resident_pages,
++                                          std::uint32_t pool_usable) {
++    return (span_pages <= pool_usable && resident_pages < span_pages)
++               ? (span_pages - resident_pages)
++               : 0U;
++}
++
+ Json usage_json(const CompletionUsage& usage) {
+     const int cached_tokens = std::clamp(usage.cached_tokens, 0, usage.prompt_tokens);
+     const std::uint32_t structural = usage.context_structural_hidden;
+@@ -207,11 +217,14 @@ Json usage_json(const CompletionUsage& usage) {
+         (usage.retrieve_budget_pages == 0U || usage.retrieve_planned_pages == 0U);
+     const bool verified = (usage.excess_restore_max == 0U) && !usage.instrument_mismatch &&
+                           !retrieval_inactive;
++    const std::uint32_t span_unfilled = compute_span_unfilled_pages(
++        usage.context_span_pages, usage.context_resident_pages, usage.context_pool_pages);
+     Json context{
+         {"verification_status", verified ? "verified" : "unverified"},
+         {"quality_grade", structural > 0 ? "truncated_by_capacity" : "full"},
+         {"span_pages", usage.context_span_pages},
+         {"resident_pages", usage.context_resident_pages},
++        {"span_unfilled_pages", span_unfilled},
+         {"hidden_max_pages", usage.context_hidden_max},
+         {"hidden_final_pages", usage.context_hidden_final},
+         {"mid_hidden_max_pages", usage.context_mid_hidden_max},
+-- 
+2.55.0.windows.4
+

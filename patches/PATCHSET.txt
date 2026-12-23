@@ -197,3 +197,10 @@
 - 本批新增 2 份：
   - `0001-fix-kvmem-drain-profile.patch` sha256 `be826150e3ed2c26fa676a04d98314b0bb2cd67aa60a66ba3f4ffd3f63ff5f68`
   - `0002-feat-kvmem-drain-skip-A2.patch` sha256 `9d2b3270ebdae5c34f3144d0d4dec9fcbb9a1b63b9bcb543057b70d732c48599`
+
+## 追加（publish_engine 20261224_024353）
+
+- 本节起 patches/*.patch 计数 = 67，PATCHSET_FINGERPRINT = `F30298E4AED08522692141BED0AFD57F61D5FF5F093B727E42208DEDCFDC441D`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-feat-kvmem-C2-span_unfilled_pages-A5-retire-p50-p95.patch` sha256 `fff1ba74652e081f47739efd78bf132ef4ccdbc5d1ceb7b547b6908b00549c91`

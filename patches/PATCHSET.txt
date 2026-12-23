@@ -189,3 +189,11 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-fix-kvmem-drain-pending-demote-batches-at-request-fi.patch` sha256 `61746582ea9e1312c729e861823d11abb19cd7a44f57b3f21ceecea434867de0`
+
+## 追加（publish_engine 20261224_013505）
+
+- 本节起 patches/*.patch 计数 = 66，PATCHSET_FINGERPRINT = `E05D207BC4CC2BB916E479DA2688370A111237C05FA752E95FAB9BC2CD44C202`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 2 份：
+  - `0001-fix-kvmem-drain-profile.patch` sha256 `be826150e3ed2c26fa676a04d98314b0bb2cd67aa60a66ba3f4ffd3f63ff5f68`
+  - `0002-feat-kvmem-drain-skip-A2.patch` sha256 `9d2b3270ebdae5c34f3144d0d4dec9fcbb9a1b63b9bcb543057b70d732c48599`

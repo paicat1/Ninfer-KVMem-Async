@@ -1,0 +1,231 @@
+From 9ba408cbe239073f53632cca01f934b7b4c98257 Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Wed, 23 Dec 2026 22:32:58 +0800
+Subject: [PATCH 1/2] =?UTF-8?q?fix(kvmem):=20drain=20=E5=8F=AF=E8=A7=82?=
+ =?UTF-8?q?=E6=B5=8B=E6=80=A7=E4=B8=8E=E6=AE=8B=E7=95=99=E6=A3=80=E6=B5=8B?=
+ =?UTF-8?q?=E3=80=81=E6=B6=88=E9=99=A4=E5=81=87=20profile=20=E5=AD=97?=
+ =?UTF-8?q?=E6=AE=B5=E3=80=81=E6=8A=BD=E5=8F=AF=E6=B5=8B=E6=A8=A1=E6=9D=BF?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../src/models/qwen3_5/program/program_impl.h | 17 ++++
+ .../qwen3_5/program/storage/context.cpp       | 34 +++++---
+ .../qwen3_5/test_drain_pending_ring.cpp       | 86 +++++++++++++++++++
+ .../tests/models/qwen3_5/tests.cmake          |  5 ++
+ 4 files changed, 132 insertions(+), 10 deletions(-)
+ create mode 100644 src-tree/fusion-engine-src/tests/models/qwen3_5/test_drain_pending_ring.cpp
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+index d9cbeb8..ede0b23 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+@@ -578,6 +578,22 @@ struct RequestControl {
+     }
+ };
+ 
++// 2026-12-23 batch-1 (A6 testable drain loop): retires the ring's front slot, releases its
++// claimed pages and pops while live > 0. ProgramImpl itself needs a DeviceContext and a full
++// execution::Parameters / SequencePlanImpl to construct, so the drain loop lives here and is
++// exercised by tests/models/qwen3_5/test_drain_pending_ring.cpp with a fake ring.
++template <typename Ring, typename Retire>
++inline void drain_pending_ring_loop(Ring* ring, Retire&& retire) {
++    if (ring == nullptr) { return; }
++    while (ring->live > 0) {
++        auto* slot = ring->retire_slot();
++        const std::uint32_t claimed = slot->claimed_pages;
++        retire(*slot);
++        ring->claimed_pages -= claimed;
++        ring->pop();
++    }
++}
++
+ class ProgramImpl {
+ public:
+     struct PressureRecoveryScratch {
+@@ -1196,6 +1212,7 @@ private:
+     // admission (where materialization victim release would reject it). Request-end
+     // only; step-to-step overlap stays non-blocking for live decode.
+     // Checking 2026-12-22: per-ring try/catch; observation reports both rings.
++    // wait=true at both call sites (2026-12-23 audit); kept for future partial drains
+     void drain_pending_demotes(bool wait) noexcept;
+     std::vector<TokenId> materialization_ledger_;
+     qwen3_5::detail::ResidentPrefixIdentity materialization_identity_;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index 67b0398..fef51a9 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <chrono>
+ #include <cstddef>
+ #include <cstdint>
+@@ -2171,6 +2172,9 @@ std::uint32_t ProgramImpl::demote_other_addresses_to_host(KVAddressSpaceStore& a
+ }
+ 
+ namespace {
++// 2026-12-23 batch-1 A1: count of exceptions swallowed by drain_pending_demotes' ring loops
++// (previously `catch (...) {}` was silent). Printed alongside both rings' live counts.
++std::atomic<std::uint64_t> g_drain_exception_count{0};
+ // LOCAL (挂账44): shared demote-path profile helpers (NINFER_DEMOTE_PROFILE=1 arms; zero cost off).
+ bool demote_profile_enabled() {
+     static const bool enabled = [] {
+@@ -2392,17 +2396,28 @@ void ProgramImpl::drain_pending_demotes(bool wait) noexcept {
+     const auto drain = [&](PendingDemoteRing* ring, LogicalKVPageStore* pages) {
+         if (ring == nullptr || pages == nullptr) { return; }
+         try {
+-            while (ring->live > 0) {
+-                PendingDemote* slot = ring->retire_slot();
+-                const std::uint32_t claimed = slot->claimed_pages;
+-                retire_pending_demote(*slot, *pages, wait);
+-                ring->claimed_pages -= claimed;
+-                ring->pop();
+-            }
+-        } catch (...) {}
++            drain_pending_ring_loop(ring, [&](PendingDemote& slot) {
++                retire_pending_demote(slot, *pages, wait);
++            });
++        } catch (...) {
++            const std::uint64_t exceptions = ++g_drain_exception_count;
++            std::fprintf(stderr,
++                         "[ninfer] drain-exception: count=%llu text_live=%u backend_live=%u\n",
++                         static_cast<unsigned long long>(exceptions),
++                         pending_demote_text_ ? pending_demote_text_->live : 0U,
++                         pending_demote_backend_ ? pending_demote_backend_->live : 0U);
++        }
+     };
+     drain(pending_demote_text_.get(), text_kv_pages.get());
+     drain(pending_demote_backend_.get(), backend_kv_pages.get());
++    const std::uint32_t text_live_after =
++        pending_demote_text_ ? pending_demote_text_->live : 0U;
++    const std::uint32_t backend_live_after =
++        pending_demote_backend_ ? pending_demote_backend_->live : 0U;
++    if (text_live_after > 0U || backend_live_after > 0U) {
++        std::fprintf(stderr, "[ninfer] drain-residual: text_live=%u backend_live=%u\n",
++                     text_live_after, backend_live_after);
++    }
+     if (kProfile) {
+         const std::uint32_t free_pages = [&] {
+             if (text_kv_pages == nullptr) { return 0U; }
+@@ -2412,8 +2427,7 @@ void ProgramImpl::drain_pending_demotes(bool wait) noexcept {
+         }();
+         const double ms = demote_profile_now_ms() - t0;
+         std::fprintf(stderr,
+-            "[ninfer] ensure profile: retire=%.2fms demote=0.00ms settle=0.00ms total=%.2fms "
+-            "live=%u need=0 free=%u backend_live=%u drain=1\n",
++            "[ninfer] ensure profile: retire=%.2fms total=%.2fms live=%u free=%u backend_live=%u\n",
+             ms, ms,
+             pending_demote_text_ ? pending_demote_text_->live : 0U, free_pages,
+             pending_demote_backend_ ? pending_demote_backend_->live : 0U);
+diff --git a/src-tree/fusion-engine-src/tests/models/qwen3_5/test_drain_pending_ring.cpp b/src-tree/fusion-engine-src/tests/models/qwen3_5/test_drain_pending_ring.cpp
+new file mode 100644
+index 0000000..54ab3f9
+--- /dev/null
++++ b/src-tree/fusion-engine-src/tests/models/qwen3_5/test_drain_pending_ring.cpp
+@@ -0,0 +1,86 @@
++// Unit test for the pending-demote ring drain loop (detail::drain_pending_ring_loop).
++// ProgramImpl cannot be constructed in a unit test (execution::Parameters + SequencePlanImpl +
++// DeviceContext + StartupObserver), so the loop body factored out in program_impl.h is exercised
++// here with a fake ring of the same shape (live / claimed_pages / retire_slot() / pop()).
++#include "models/qwen3_5/program/program_impl.h"
++
++#include <cstdint>
++#include <iostream>
++#include <string_view>
++#include <vector>
++
++namespace {
++
++int failures = 0;
++
++void expect(bool condition, std::string_view message) {
++    if (condition) { return; }
++    ++failures;
++    std::cerr << "FAIL: " << message << '\n';
++}
++
++struct FakeSlot {
++    std::uint32_t claimed_pages = 0;
++    std::uint32_t id            = 0;
++};
++
++struct FakeRing {
++    std::vector<FakeSlot> slots;
++    std::uint32_t tail          = 0;
++    std::uint32_t live          = 0;
++    std::uint32_t claimed_pages = 0;
++    FakeSlot* retire_slot() { return live == 0 ? nullptr : &slots[tail]; }
++    void pop() {
++        if (live == 0) { return; }
++        tail = (tail + 1U) % static_cast<std::uint32_t>(slots.size());
++        --live;
++    }
++};
++
++void test_empty_ring_is_noop() {
++    FakeRing ring;
++    ring.slots.resize(2);
++    ring.live          = 0;
++    ring.claimed_pages = 0;
++    std::uint32_t calls = 0;
++    ninfer::models::qwen3_5::detail::drain_pending_ring_loop(&ring, [&](FakeSlot&) { ++calls; });
++    expect(calls == 0, "empty ring: drain callback is not invoked");
++    expect(ring.live == 0, "empty ring: live stays 0");
++    expect(ring.claimed_pages == 0, "empty ring: claimed_pages stays 0");
++}
++
++void test_null_ring_is_noop() {
++    std::uint32_t calls = 0;
++    ninfer::models::qwen3_5::detail::drain_pending_ring_loop(
++        static_cast<FakeRing*>(nullptr), [&](FakeSlot&) { ++calls; });
++    expect(calls == 0, "null ring: drain callback is not invoked");
++}
++
++void test_live_ring_drains_to_zero() {
++    FakeRing ring;
++    ring.slots.resize(3);
++    ring.slots[0].id = 0; ring.slots[0].claimed_pages = 10;
++    ring.slots[1].id = 1; ring.slots[1].claimed_pages = 20;
++    ring.slots[2].id = 2; ring.slots[2].claimed_pages = 30;
++    ring.live          = 3;
++    ring.claimed_pages = 60;
++    std::vector<std::uint32_t> visited;
++    ninfer::models::qwen3_5::detail::drain_pending_ring_loop(&ring, [&](FakeSlot& slot) {
++        visited.push_back(slot.id);
++    });
++    expect(visited.size() == 3, "live=3 ring: retire callback runs 3 times");
++    expect(visited == std::vector<std::uint32_t>({0, 1, 2}), "live=3 ring: FIFO slot order 0,1,2");
++    expect(ring.live == 0, "live=3 ring: live reaches 0");
++    expect(ring.claimed_pages == 0, "live=3 ring: claimed_pages reaches 0");
++    expect(ring.tail == 0, "live=3 ring: tail wraps back to 0");
++}
++
++}  // namespace
++
++int main() {
++    test_empty_ring_is_noop();
++    test_null_ring_is_noop();
++    test_live_ring_drains_to_zero();
++    if (failures == 0) { std::cout << "ok\n"; }
++    return failures == 0 ? 0 : 1;
++}
+diff --git a/src-tree/fusion-engine-src/tests/models/qwen3_5/tests.cmake b/src-tree/fusion-engine-src/tests/models/qwen3_5/tests.cmake
+index b9bb7c4..a4bf9fb 100644
+--- a/src-tree/fusion-engine-src/tests/models/qwen3_5/tests.cmake
++++ b/src-tree/fusion-engine-src/tests/models/qwen3_5/tests.cmake
+@@ -187,3 +187,8 @@ ninfer_add_test(ninfer_qwen3_5_ring_restore_order_test
+   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ring_restore_order.cpp"
+   LIBRARIES ninfer_model_runtime ninfer_core)
+ set_tests_properties(ninfer_qwen3_5_ring_restore_order_test PROPERTIES SKIP_RETURN_CODE 77)
++
++ninfer_add_test(ninfer_qwen3_5_drain_pending_ring_test
++  STANDALONE
++  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_drain_pending_ring.cpp"
++  LIBRARIES ninfer_model_runtime ninfer_core)
+-- 
+2.55.0.windows.4
+

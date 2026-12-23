@@ -1,0 +1,105 @@
+From 8349acfe73d3b99decee434e39612f6fcb50c27a Mon Sep 17 00:00:00 2001
+From: paicat1 <573148556@qq.com>
+Date: Thu, 24 Dec 2026 01:34:15 +0800
+Subject: [PATCH 2/2] =?UTF-8?q?feat(kvmem):=20drain-skip=20=E8=A7=82?=
+ =?UTF-8?q?=E6=B5=8B=EF=BC=88A2=20=E5=AE=88=E5=8D=AB=E8=B7=AF=E5=BE=84?=
+ =?UTF-8?q?=E8=AE=A1=E6=95=B0=EF=BC=8C=E4=B8=8D=E6=94=B9=E6=89=A7=E8=A1=8C?=
+ =?UTF-8?q?=E8=B7=AF=E5=BE=84=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../src/models/qwen3_5/program/program_impl.h    |  3 +++
+ .../models/qwen3_5/program/storage/context.cpp   | 16 ++++++++++++++++
+ .../qwen3_5/program/transactions/commit.cpp      |  8 +++++++-
+ 3 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+index ede0b23..9231585 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/program_impl.h
+@@ -1214,6 +1214,9 @@ private:
+     // Checking 2026-12-22: per-ring try/catch; observation reports both rings.
+     // wait=true at both call sites (2026-12-23 audit); kept for future partial drains
+     void drain_pending_demotes(bool wait) noexcept;
++    // 2026-12-23 batch-2 A2: observation-only; reports live pending-demote slots when a
++    // finish/abort return precedes drain_pending_demotes (no control-flow change).
++    void note_drain_skip(const char* site, const char* reason) noexcept;
+     std::vector<TokenId> materialization_ledger_;
+     qwen3_5::detail::ResidentPrefixIdentity materialization_identity_;
+     qwen3_5::detail::PrefixShortlistDigests materialization_prefix_digests_;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+index fef51a9..80ebe83 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/storage/context.cpp
+@@ -2175,6 +2175,9 @@ namespace {
+ // 2026-12-23 batch-1 A1: count of exceptions swallowed by drain_pending_demotes' ring loops
+ // (previously `catch (...) {}` was silent). Printed alongside both rings' live counts.
+ std::atomic<std::uint64_t> g_drain_exception_count{0};
++// 2026-12-23 batch-2 A2: count of finish/abort returns before drain_pending_demotes while a
++// pending-demote ring still had live slots (observation only; see ProgramImpl::note_drain_skip).
++std::atomic<std::uint64_t> g_drain_skip_count{0};
+ // LOCAL (挂账44): shared demote-path profile helpers (NINFER_DEMOTE_PROFILE=1 arms; zero cost off).
+ bool demote_profile_enabled() {
+     static const bool enabled = [] {
+@@ -2390,6 +2393,19 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
+     }
+ }
+ 
++void ProgramImpl::note_drain_skip(const char* site, const char* reason) noexcept {
++    const std::uint32_t text_live =
++        pending_demote_text_ ? pending_demote_text_->live : 0U;
++    const std::uint32_t backend_live =
++        pending_demote_backend_ ? pending_demote_backend_->live : 0U;
++    if (text_live > 0U || backend_live > 0U) {
++        ++g_drain_skip_count;
++        std::fprintf(stderr,
++                     "[ninfer] drain-skip: site=%s reason=%s text_live=%u backend_live=%u\n",
++                     site, reason, text_live, backend_live);
++    }
++}
++
+ void ProgramImpl::drain_pending_demotes(bool wait) noexcept {
+     const bool kProfile = demote_profile_enabled();
+     const double t0 = kProfile ? demote_profile_now_ms() : 0.0;
+diff --git a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
+index d33efbf..a8a4234 100644
+--- a/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
++++ b/src-tree/fusion-engine-src/src/models/qwen3_5/program/transactions/commit.cpp
+@@ -609,13 +609,17 @@ DiscardResult ProgramImpl::abort_pending(PendingBatch&& pending) noexcept {
+ FinishResult ProgramImpl::finish(SequenceHandle sequence) noexcept {
+     FinishResult out;
+     if (has_context_transaction() || pending_transaction_ || !valid_sequence(sequence)) {
++        note_drain_skip("finish", "guard");
+         return out;
+     }
+     const std::uint32_t lane               = ContractAccess::lane(sequence).value;
+     RequestControl& request                = requests[lane];
+     SequenceState& state                   = active_sequence(lane);
+     const std::uint32_t continuation_index = active_continuations[lane];
+-    if (request.lifecycle != Lifecycle::Finishable) { return out; }
++    if (request.lifecycle != Lifecycle::Finishable) {
++        note_drain_skip("finish", "lifecycle");
++        return out;
++    }
+     drain_pending_demotes(/*wait=*/true);
+     if (hybrid_) {
+         // Hybrid mode retains context in the prefix index, never as a catalogued continuation.
+@@ -794,11 +798,13 @@ bool ProgramImpl::salvage_continuation(SequenceState& state, RequestControl& req
+ AbortResult ProgramImpl::abort(SequenceHandle sequence) noexcept {
+     AbortResult out;
+     if (has_context_transaction() || pending_transaction_ || !valid_sequence(sequence)) {
++        note_drain_skip("abort", "guard");
+         return out;
+     }
+     const std::uint32_t lane = ContractAccess::lane(sequence).value;
+     RequestControl& request  = requests[lane];
+     if (request.lifecycle == Lifecycle::Pending || request.lifecycle == Lifecycle::Empty) {
++        note_drain_skip("abort", "lifecycle");
+         return out;
+     }
+     drain_pending_demotes(/*wait=*/true);
+-- 
+2.55.0.windows.4
+

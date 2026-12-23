@@ -195,6 +195,16 @@ Json tool_calls_json(const std::vector<ToolCall>& calls, bool include_index) {
     return output;
 }
 
+// 2026-12-24 batch-3 C2: display-only diagnostic (double-blind indicator).
+// span fits the usable pool yet part of the span is not resident -> neither verified
+// nor quality_grade reports it; expose the unfilled part as its own display field.
+std::uint32_t compute_span_unfilled_pages(std::uint32_t span_pages, std::uint32_t resident_pages,
+                                          std::uint32_t pool_usable) {
+    return (span_pages <= pool_usable && resident_pages < span_pages)
+               ? (span_pages - resident_pages)
+               : 0U;
+}
+
 Json usage_json(const CompletionUsage& usage) {
     const int cached_tokens = std::clamp(usage.cached_tokens, 0, usage.prompt_tokens);
     const std::uint32_t structural = usage.context_structural_hidden;
@@ -207,11 +217,14 @@ Json usage_json(const CompletionUsage& usage) {
         (usage.retrieve_budget_pages == 0U || usage.retrieve_planned_pages == 0U);
     const bool verified = (usage.excess_restore_max == 0U) && !usage.instrument_mismatch &&
                           !retrieval_inactive;
+    const std::uint32_t span_unfilled = compute_span_unfilled_pages(
+        usage.context_span_pages, usage.context_resident_pages, usage.context_pool_pages);
     Json context{
         {"verification_status", verified ? "verified" : "unverified"},
         {"quality_grade", structural > 0 ? "truncated_by_capacity" : "full"},
         {"span_pages", usage.context_span_pages},
         {"resident_pages", usage.context_resident_pages},
+        {"span_unfilled_pages", span_unfilled},
         {"hidden_max_pages", usage.context_hidden_max},
         {"hidden_final_pages", usage.context_hidden_final},
         {"mid_hidden_max_pages", usage.context_mid_hidden_max},

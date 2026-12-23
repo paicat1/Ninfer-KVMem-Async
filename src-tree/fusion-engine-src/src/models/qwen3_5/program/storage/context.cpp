@@ -2191,6 +2191,56 @@ double demote_profile_now_ms() {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+// 2026-12-24 batch-3 A5: retire_pending_demote tail-latency histogram (synchronize + publish +
+// release/drop, per slot). Fixed 6-bucket histogram over upper edges 0.01/0.1/1/10/100 ms;
+// armed by the same NINFER_DEMOTE_PROFILE=1 gate, zero cost when off. p50/p95 are bucket upper
+// bounds (the >100 ms bucket reports the observed max). One summary line at sample 1 and every
+// 256 samples; samples cover every retire_pending_demote call site (drain loop + ensure_ring_room).
+struct RetireLatencyHistogram {
+    static constexpr std::uint32_t kBuckets     = 6U;
+    static constexpr std::uint64_t kReportEvery = 256U;
+    std::uint64_t counts[kBuckets] = {0, 0, 0, 0, 0, 0};
+    std::uint64_t samples          = 0;
+    double max_ms                  = 0.0;
+};
+RetireLatencyHistogram g_retire_latency;
+double retire_latency_percentile_ms(const RetireLatencyHistogram& hist, std::uint32_t percent) {
+    static constexpr double kEdges[5] = {0.01, 0.1, 1.0, 10.0, 100.0};
+    if (hist.samples == 0U) { return 0.0; }
+    const std::uint64_t target = (hist.samples * percent + 99U) / 100U;
+    const std::uint64_t rank   = target == 0U ? 1U : target;
+    std::uint64_t cumulative   = 0U;
+    for (std::uint32_t i = 0; i < RetireLatencyHistogram::kBuckets; ++i) {
+        cumulative += hist.counts[i];
+        if (cumulative >= rank) {
+            return (i + 1U < RetireLatencyHistogram::kBuckets) ? kEdges[i] : hist.max_ms;
+        }
+    }
+    return hist.max_ms;
+}
+void retire_latency_record(double ms) {
+    static constexpr double kEdges[5] = {0.01, 0.1, 1.0, 10.0, 100.0};
+    const double value = ms > 0.0 ? ms : 0.0;
+    std::uint32_t bucket = RetireLatencyHistogram::kBuckets - 1U;
+    for (std::uint32_t i = 0; i < 5U; ++i) {
+        if (value <= kEdges[i]) {
+            bucket = i;
+            break;
+        }
+    }
+    ++g_retire_latency.counts[bucket];
+    ++g_retire_latency.samples;
+    if (value > g_retire_latency.max_ms) { g_retire_latency.max_ms = value; }
+    if (g_retire_latency.samples != 1U &&
+        g_retire_latency.samples % RetireLatencyHistogram::kReportEvery != 0U) {
+        return;
+    }
+    std::fprintf(stderr,
+                 "[ninfer] retire latency: samples=%llu p50=%.2fms p95=%.2fms\n",
+                 static_cast<unsigned long long>(g_retire_latency.samples),
+                 retire_latency_percentile_ms(g_retire_latency, 50U),
+                 retire_latency_percentile_ms(g_retire_latency, 95U));
+}
 // Ring-block segment profile (2026-10-13): armed by the SAME NINFER_DEMOTE_PROFILE=1 gate as the
 // 挂账44 helpers above; zero cost when off. "other" = entry-to-entry total minus the five segments,
 // so a run where no segment owns the time is visible instead of silent.
@@ -2374,6 +2424,9 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
         slot.reservation.reset();
         slot.handles.clear();
         slot.submitted = false;
+        if (demote_profile_enabled()) {
+            retire_latency_record(demote_profile_now_ms() - t_wait0);
+        }
         return;
     }
     slot.reservation.reset();
@@ -2390,6 +2443,7 @@ void ProgramImpl::retire_pending_demote(PendingDemote& slot, LogicalKVPageStore&
         std::fprintf(stderr, "[ninfer] demote profile: retire wait=%.2fms publish+drop=%.2fms\n",
                      t_wait1 - t_wait0,
                      demote_profile_now_ms() - t_wait1);
+        retire_latency_record(demote_profile_now_ms() - t_wait0);
     }
 }
 

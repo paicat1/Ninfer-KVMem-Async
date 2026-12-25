@@ -27,12 +27,14 @@
 整改（本版）：engine_display 每条附**文件实况**（mtime+大小；件不存在=显式⚠，不再静默）；
       进程探测明示"进程名分辨不了件"+权威源指向。
 未做（挂账待后续）：sha 级实时指纹（1.27GB 全文件哈希开销大，mtime+size 为当前真实层）。
+2026-12-26：现役位 sha16 校验已加（_exe_guard 校验 ENGINE_SELF_SHA16=DDBBB3E8ECA7F128；按 mtime+size 缓存，避免每次重算）。
 2026-10-19：死项一律**删除**不做置灰——ENGINE_PREV（目录不存在）与 ENGINE_OPTIONS（全文无引用）
       两个死项已删除；registry 现存 6 条经路径实测全部存活。
 """
 
 import json
 import io
+import hashlib
 import os
 import queue
 import subprocess
@@ -61,11 +63,37 @@ ENGINE_DIR  = os.path.dirname(ENGINE)
 #   换代链：108016D2（12-06）→ E73A1558（12-09 11:36）→ A03182D0（12-09 19:15）→ 5C976DFB（12-11 20:05 起）→ 9F21AE87（12-12 11:24 起）。
 # 2026-12-12（9F21AE87 转正）：req#160 scatter 500 根因修复件上位（MTP overlay chunk 边界 off-by-one；
 #   交叉审核双侧收敛：原条件重放 312 msgs/media 23/200K done+scatter-shape 0，详构建史 §280）。
-ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 FACF1D190DF9BA33
+ENGINE_SELF = os.path.join(ROOT, "engine", "self-built-20261008", "ninfer-serve.exe")   # 在役 DDBBB3E8ECA7F128
+ENGINE_SELF_SHA16 = "DDBBB3E8ECA7F128"   # 2026-12-26 现役位 sha256[:16]（D 修复件；_exe_guard 校验）
+_ENGINE_SHA_CACHE = {}
+
+
+def _engine_file_sha16(path):
+    """现役位 sha16（按 mtime+size 缓存；691MB 全文件只在换件后算一次）。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    cached = _ENGINE_SHA_CACHE.get(key)
+    if cached is not None:
+        return cached
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(8 * 1024 * 1024), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    val = h.hexdigest().upper()[:16]
+    _ENGINE_SHA_CACHE.clear()
+    _ENGINE_SHA_CACHE[key] = val
+    return val
 # 2026-12-14（0a85319c 转正）：现役位更新为 schema 版
 # 2026-12-18（e1752405 转正）：现役位更新为 ring 恢复顺序 + KV 截断 clamp 版（c57438c）
 # 2026-12-22（5E8D15D1 转正）：现役位更新为 定A 版（verified 判据回归 restore 轴，c57438c + 判定式）
 # 2026-12-23（FACF1D19 转正）：现役位更新为 R2 500 修法版（drain_pending_demotes at finish/abort，build -46-g7d6af46-dirty）
+# 2026-12-26（DDBBB3E8 转正）：现役位更新为 D 修复版（KV 打分扫描范围由进程高水位改为请求自身历史 N_self；开关 NINFER_KV_SCORE_REQUEST_SCOPE=1，默认 0；诊断 NINFER_KV_SCORE_SCOPE_DIAG=1）
 # 2026-10-31：16 个 DLL（libcurl/z/cublas/avcodec…）只在 self-built-20261008\；lineage\ 件零 DLL。
 # 启动器直跑 lineage\*.exe 时必须把 DLL 目录放进 PATH，否则加载器报 libcurl.dll / z.dll 缺失。
 DLL_DIR = os.path.join(ROOT, "engine", "self-built-20261008")
@@ -102,12 +130,18 @@ def _registry_seed():
     #  ③ label/时间/大小等冗长实况不再拼进下拉（见 engine_display），选中件实况在状态行展示。
     _VARIANTS = os.path.join(ROOT, "engine", "variants")
     return [
-        {"label": "★★★现役 · FACF1D19（2026-12-23 · R2 500 修法：finish/abort 收割 pending demote）",
+        {"label": "★★★现役 · DDBBB3E8（2026-12-26 · D 修复：KV 打分范围改请求自身历史 N_self）",
          "path": ENGINE_SELF,
-         "tags": ["现役", "FACF1D19", "R2-500-fix", "drain-pending-demote"],
-         "note": "2026-12-23 转正。sha16 FACF1D190DF9BA33，size=691,264,512 B；source=engine-src 81b90cf（c57438c + 定A 7d6af46 + R2 500 修法：drain_pending_demotes at finish/abort；build engine-rc1-7e14453-46-g7d6af46-dirty）；replaced=5E8D15D1。",
-         "status": "生产", "added": "2026-12-23", "replaced_by": "",
+         "tags": ["现役", "DDBBB3E8", "D-scope", "N_self"],
+         "note": "2026-12-26 转正。sha16 DDBBB3E8ECA7F128，size=691,300,352 B；source=engine-src D 修复（kvmem_score.h +116/−3、text.cpp +8、prefill.cpp +13；NINFER_KV_SCORE_REQUEST_SCOPE=1 开、默认 0；SCOPE_DIAG 诊断）；replaced=FACF1D19。验证：段1 C156 等价（366 值同、Σcompute −0.3255%）；段2 target1 492.172s vs 907.93s（−45.8%）；段3 needle 两臂 6/6（Pool 32768）。",
+         "status": "生产", "added": "2026-12-26", "replaced_by": "",
          "preset": "⑤ Coder390 · MTP k3（84k · 实机口径）"},
+        {"label": "已归档 · FACF1D19（2026-12-23 · R2 500 修法：finish/abort 收割 pending demote）",
+         "path": os.path.join(ROOT, "engine", "lineage", "ninfer-serve-FACF1D19-20261223.exe"),
+         "tags": ["已归档", "FACF1D19", "R2-500-fix", "drain-pending-demote"],
+         "note": "2026-12-23 转正。sha16 FACF1D190DF9BA33，size=691,264,512 B；source=engine-src 81b90cf（c57438c + 定A 7d6af46 + R2 500 修法：drain_pending_demotes at finish/abort；build engine-rc1-7e14453-46-g7d6af46-dirty）；replaced=5E8D15D1。2026-12-26 退位（replaced_by=DDBBB3E8）；归档副本 engine\\lineage\\ninfer-serve-FACF1D19-20261223.exe。",
+         "status": "已归档", "added": "2026-12-23", "replaced_by": "DDBBB3E8",
+         "preset": ""},
         {"label": "★offi · 官方链 14.44 + 符号（判决件 · 20261019）",
          "path": os.path.join(ROOT, "engine", "lineage", "ninfer-serve-RC3.exe"),
          "tags": ["判决件", "官方链", "符号", "384×sm_120a"],
@@ -1153,9 +1187,21 @@ PRESET_ENV = {
 # 校验 / 命令构造
 # ---------------------------------------------------------------
 def _exe_guard(exe):
-    """B1 护栏：起服件不存在时必须显式告警（原缺陷：指向已清理文件却无声失败）。"""
+    """B1 护栏 + 现役位 sha16 校验。
+
+    起服件不存在时必须显式告警（原缺陷：指向已清理文件却无声失败）。
+    现役位（ENGINE_SELF）额外校验 sha16 == ENGINE_SELF_SHA16（2026-12-26 D 修复件
+    DDBBB3E8ECA7F128）；其他件（lineage 归档等）只做存在性检查。
+    """
     if exe and not os.path.exists(exe):
         return "⚠ 起服件不存在：%s —— 请检查 ENGINE_SELF / 登记册路径（现役位 = engine/self-built-20261008/ninfer-serve.exe；该目录同时是 16 件 DLL 目录）" % exe
+    if exe and os.path.abspath(exe) == os.path.abspath(ENGINE_SELF):
+        actual = _engine_file_sha16(exe)
+        if actual is None:
+            return "⚠ 现役件哈希读取失败：%s（期望 sha16=%s）" % (exe, ENGINE_SELF_SHA16)
+        if actual != ENGINE_SELF_SHA16:
+            return ("⚠ 现役件 sha16 不符：%s 实测 %s，期望 %s（D 修复件 DDBBB3E8ECA7F128）——"
+                    "A3 转正前现役位仍为 906C14192D600643 属预期；转正后才可起服" % (exe, actual, ENGINE_SELF_SHA16))
     return None
 
 
@@ -1244,6 +1290,10 @@ def validate(combo, exe=None):
                      f"要可复现的判据请把 prompt 控制在池内（≤{_pool_now}）。")
     if not os.path.exists(exe):
         warns.append(f"未找到引擎：{exe}")
+    else:
+        _guard = _exe_guard(exe)
+        if _guard:
+            warns.append(_guard)
     _mp = MODEL_PATHS.get(combo.get("model", DEFAULTS["model"]), MODEL_PATHS[DEFAULTS["model"]])
     if not os.path.exists(_mp):
         warns.append(f"未找到模型：{_mp}")
@@ -2003,7 +2053,7 @@ class LauncherApp:
                                       font=("Microsoft YaHei UI", 9))
         self.engine_cb.pack(side="left", padx=(4, 0), fill="x", expand=True)
         self.engine_cb.bind("<<ComboboxSelected>>", self._on_engine_select)
-        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=FACF1D19（2026-12-23，R2 500 修法：finish/abort 收割 pending demote）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
+        ToolTip(self.engine_cb, "引擎下拉（谁在跑）：★★★现役=DDBBB3E8（2026-12-26，D 修复：KV 打分范围改请求自身历史 N_self）｜已归档/候选按标签区分。换引擎=换二进制；参数与模型档独立。")
 
         # ---- 主体：左参数 / 右预览 ----
         body = tk.Frame(main, bg=self.bg)

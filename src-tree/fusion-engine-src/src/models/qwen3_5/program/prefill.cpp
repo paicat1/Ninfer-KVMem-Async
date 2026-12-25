@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <utility>
 #include <cstdio>
+#include <cstdlib>
 
 // 2026-12-11 scatter-shape 诊断（临时，不转正）。
 extern "C" void ninfer_scatter_site(const char*) noexcept;
@@ -249,6 +250,18 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
     // Do not move this into advance_prefill() (it is called per prefill unit).
     sequence.ring_align_pending = false;
     ops::detail::kvmem_score_drop_stale();
+    // D scan-scope (v4 §1.6): admission prompt length for the on-arm overpool gate (0 = unset),
+    // and vision/multimodal requests force the legacy scoring path for this request.
+    ops::detail::kvmem_score_set_request_tokens(static_cast<std::int32_t>(prompt_tokens));
+    {
+        bool has_vision = staged.vision_plan.has_value();
+        if (!has_vision) {
+            for (const auto token_type : staged.prompt.token_types) {
+                if (token_type != 0) { has_vision = true; break; }
+            }
+        }
+        if (has_vision) { ops::detail::kvmem_score_disable_scope(); }
+    }
     sequence.ring_issue_base = ops::detail::kvmem_score_issued_seq();
     try {
         const std::uint32_t state_slots = request_plan.demand.active_entitlement.device.state_slots;
@@ -1220,10 +1233,24 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 // between steps; this step's feature sink reads its lane from row 0.
                 upload_dflash_prefill_controls(sequence);
             }
+            static const bool prefill_step_profile = [] {
+                const char* env = std::getenv("NINFER_PREFILL_STEP_PROFILE");
+                return env != nullptr && env[0] == '1';
+            }();
+            const auto prefill_step_now = [] {
+                return prefill_step_profile ? std::chrono::steady_clock::now()
+                                            : std::chrono::steady_clock::time_point{};
+            };
+            const auto prefill_step_us = [](std::chrono::steady_clock::time_point begin,
+                                            std::chrono::steady_clock::time_point end) {
+                return static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count());
+            };
             std::uint32_t remaining          = nominal;
             std::uint32_t final_chunk_tokens = 0;
             bool finalized                   = false;
             while (remaining != 0) {
+                const auto step_t0 = prefill_step_now();
                 // LOCAL (KVMem query span, D-12, 2026-10-02): publish THIS prompt's absolute query span
                 // -- the last user turn, captured in token space by the frontend. The scorer intersects
                 // it with the chunk that contains it and skips the chunks that do not
@@ -1273,11 +1300,14 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 // LOCAL PROTOTYPE (KVMem-style ring): extend the KV mapping to the end of this
                 // chunk before it is written, so the ring recycles pages the mask has already
                 // excluded. No-op when the pool covers the context.
+                const auto ensure_t0 = prefill_step_now();
                 {
                     const std::uint32_t chunk_end = staged.cursor + remaining;
                     ensure_sequence_kv_mapped(sequence, chunk_end,
                                               backend_kv_cache() != nullptr ? chunk_end : 0U);
                 }
+                const auto ensure_t1 = prefill_step_now();
+                const auto compute_t0 = prefill_step_now();
                 execution::PrefillChunkResult result;
                 timing.pause();
                 if (staged.vision) {
@@ -1298,6 +1328,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 }
                 timing.include(result.timing);
                 timing.resume_post();
+                const auto compute_t1 = prefill_step_now();
                 schedule_state.layer_ready = {};
                 if (result.processed_tokens == 0 || result.processed_tokens > remaining) {
                     throw std::logic_error("ordinary prefill chunk made invalid progress");
@@ -1312,13 +1343,26 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 if (is_masked_draft_backend(speculative_backend)) {
                     sequence.dflash_context_frontier = staged.cursor;
                 }
+                const auto commit_t0 = prefill_step_now();
                 commit_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
+                const auto commit_t1 = prefill_step_now();
 
                 // Prompt transitions are canonical immediately. If this was the first write after
                 // an immutable source, close the Fork before potentially freezing a new rewrite.
                 settle_state_fork(sequence);
                 if (hybrid_lane != nullptr && !result.finalized) {
                     hybrid_after_prefill_chunk(sequence, staged.cursor, staged.prompt_tokens);
+                }
+                if (prefill_step_profile) {
+                    const auto step_t1 = std::chrono::steady_clock::now();
+                    std::fprintf(stderr,
+                                 "[prefill-step] chunk=%u step_us=%llu ensure_us=%llu "
+                                 "compute_us=%llu commit_us=%llu\n",
+                                 result.processed_tokens,
+                                 static_cast<unsigned long long>(prefill_step_us(step_t0, step_t1)),
+                                 static_cast<unsigned long long>(prefill_step_us(ensure_t0, ensure_t1)),
+                                 static_cast<unsigned long long>(prefill_step_us(compute_t0, compute_t1)),
+                                 static_cast<unsigned long long>(prefill_step_us(commit_t0, commit_t1)));
                 }
                 const bool reached_capture = capture_frontier && staged.cursor == *capture_frontier;
                 if (reached_capture) {

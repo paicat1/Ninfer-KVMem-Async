@@ -153,6 +153,18 @@ struct KvMemScoreProbe {
     std::uint64_t issued_seq   = 0;
     std::uint64_t consumed_seq = 0;
 
+    // ---- D scan-scope state (NINFER_KV_SCORE_REQUEST_SCOPE=1; 2026-12-25) -------------------------
+    // req_blocks: -1 = this request has not been initialized yet; >= 0 = block end this request has
+    // written so far (pre-chunk ownership: history(k) = min(blocks_written, bw_post(k-1))).
+    std::int32_t req_blocks     = -1;
+    std::int32_t own_last_w     = 0;      // width of this request's previous appended chunk (0 = none)
+    std::int32_t request_tokens = 0;      // admission prompt length (on-arm overpool gate); 0 = unset
+    bool         disable_scope  = false;  // vision/multimodal request -> force the legacy path
+    // diagnostics (N4: saved in begin(), printed in round_end via kvmem_score_scope_diag_print())
+    std::int32_t diag_bw_pre = 0, diag_history_used = 0, diag_tail_used = 0;
+    std::int32_t diag_tail_src = 0;       // 0=own 1=index 2=64-fallback
+    std::int32_t diag_origin = 0, diag_w = 0, diag_harvest_layers = 0;
+
     bool armed    = false;                 // 本 chunk 正在打分
     bool scored_this_chunk = false;        // 本 chunk 真的累加过（否则 finish 打出来的是全零假日志）
     bool failed   = false;                 // 出过致命几何/分配错 ⇒ 之后一律不打分（但引擎继续跑）
@@ -194,6 +206,60 @@ inline void kvmem_score_drop_stale() noexcept {
     p.pending_q_used = 0;
     p.scored_n_blocks = 0;
     p.kept.clear();
+    // D scan-scope per-request reset (v4 §1.2). request_tokens is deliberately NOT cleared here:
+    // it is written by kvmem_score_set_request_tokens() right after this call at admission (N3).
+    p.req_blocks = -1;
+    p.own_last_w = 0;
+    p.disable_scope = false;
+}
+
+// ---- D scan-scope helpers (v4 §1.2 / §1.4 / §1.5) --------------------------------------------
+// Admission prompt length (on-arm overpool gate). 0 = unset -> gate 0 (never trips; v4 §1.3 step 4
+// uses p.request_tokens directly on-arm).
+inline void kvmem_score_set_request_tokens(std::int32_t t) noexcept {
+    kvmem_score_probe().request_tokens = t;
+}
+// Vision/multimodal request: force the legacy path for this request (scope off, old inputs).
+inline void kvmem_score_disable_scope() noexcept {
+    kvmem_score_probe().disable_scope = true;
+}
+// Per-request block watermark, advanced AFTER append_round really appended this chunk (text.cpp
+// round_end guard: harvest->layers()==layers && layers_harvested()>0).
+inline void kvmem_score_advance(std::int32_t B, std::int32_t w) noexcept {
+    if (w <= 0) { return; }
+    KvMemScoreProbe& p = kvmem_score_probe();
+    p.own_last_w = w;
+    const std::int32_t end = B / 64 + (w + 63) / 64;
+    p.req_blocks = (p.req_blocks < end) ? end : p.req_blocks;
+    p.diag_origin = B;
+    p.diag_w = w;
+}
+// On-arm switch: NINFER_KV_SCORE_REQUEST_SCOPE (default 0 = legacy path, bit-for-bit inputs).
+inline bool kvmem_score_request_scope_on() noexcept {
+    static const bool on = [] {
+        const char* e = std::getenv("NINFER_KV_SCORE_REQUEST_SCOPE");
+        return e != nullptr && e[0] != '\0' && std::strtol(e, nullptr, 10) != 0;
+    }();
+    return on;
+}
+// Diagnostics line (env NINFER_KV_SCORE_SCOPE_DIAG=1). Printed at round_end, i.e. AFTER advance(),
+// so diag_bw_pre/history_used/tail_used are the begin-time snapshot and req_blocks_after is the
+// post-advance watermark.
+inline void kvmem_score_scope_diag_print() noexcept {
+    static const bool on = [] {
+        const char* e = std::getenv("NINFER_KV_SCORE_SCOPE_DIAG");
+        return e != nullptr && e[0] == '1';
+    }();
+    if (!on) { return; }
+    const KvMemScoreProbe& p = kvmem_score_probe();
+    std::fprintf(stderr,
+                 "kvmem_score: SCOPE origin=%d w=%d bw_pre=%d history_used=%d tail_used=%d tail_src=%d "
+                 "req_blocks_after=%d harvest_layers=%d disabled=%d\n",
+                 static_cast<int>(p.diag_origin), static_cast<int>(p.diag_w),
+                 static_cast<int>(p.diag_bw_pre), static_cast<int>(p.diag_history_used),
+                 static_cast<int>(p.diag_tail_used), static_cast<int>(p.diag_tail_src),
+                 static_cast<int>(p.req_blocks), static_cast<int>(p.diag_harvest_layers),
+                 p.disable_scope ? 1 : 0);
 }
 
 inline const std::vector<std::int32_t>& kvmem_score_selected_blocks() noexcept {
@@ -228,6 +294,7 @@ inline void kvmem_score_set_harvest_layers(std::int32_t harvested, std::int32_t 
     KvMemScoreProbe& p     = kvmem_score_probe();
     p.harvest_layers       = harvested;
     p.harvest_layers_total = total;
+    p.diag_harvest_layers  = harvested;   // D diagnostics (v4 §1.1/§1.5): the same call site fills it
 }
 
 // begin < 0 = 未知 ⇒ 回落 QUERY_TAIL 尾窗规则：那既是既有行为，也是这条改动的**负控**。
@@ -322,9 +389,55 @@ inline void kvmem_score_begin(std::int32_t requested_capacity, std::int32_t hist
     if (p.failed) { return; }
     // 案2（2026-12-05 用户批）：请求入场一次性判定——本请求 token 数超池则整条不打分。
     // tokens = (history_blocks-1)*block_tokens + tail_fill（尾块用真实填充）。
-    const long long req_tokens =
-        static_cast<long long>(history_blocks - 1) * static_cast<long long>(block_tokens) + tail_fill;
-    if (req_tokens > kvmem_score_overpool_tokens()) { p.kept.clear(); return; }
+    // D scan-scope (v4 §1.3, fixed order): 1) enabled/failed above; 2) disable_scope -> legacy;
+    // 3) req_blocks first-chunk init; 4) overpool gate (on: admission prompt length; off: legacy);
+    // 5) history narrowed to req_blocks (on only); 6) tail rule (on only); 7) diag snapshot;
+    // 8) the rest below is unchanged. Off-arm (env=0) keeps every input identical to the old call.
+    const bool scope_on = kvmem_score_request_scope_on() && !p.disable_scope;
+    const std::int32_t blocks_written_arg = history_blocks;   // caller passes index->blocks_written()
+    const std::int32_t orig_tail_fill_arg = tail_fill;
+    long long gate_tokens = 0;
+    if (!scope_on) {
+        gate_tokens =
+            static_cast<long long>(history_blocks - 1) * static_cast<long long>(block_tokens) + tail_fill;
+        if (gate_tokens > kvmem_score_overpool_tokens()) { p.kept.clear(); p.armed = false; return; }
+        p.diag_bw_pre = blocks_written_arg;
+        p.diag_history_used = history_blocks;
+        p.diag_tail_used = tail_fill > 0 ? tail_fill : block_tokens;
+        p.diag_tail_src = 1;   // legacy tail comes from index->tail_fill() at the call site
+        p.diag_origin = p.abs_chunk_begin;
+    } else {
+        // 3) first-chunk init: prefix blocks = ceil(abs_chunk_begin / 64), clamped by blocks_written
+        if (p.req_blocks < 0) {
+            const std::int32_t abs0 = p.abs_chunk_begin > 0 ? p.abs_chunk_begin : 0;
+            const std::int32_t prefix_blocks = (abs0 + 63) / 64;
+            p.req_blocks = prefix_blocks < blocks_written_arg ? prefix_blocks : blocks_written_arg;
+        }
+        // 4) overpool gate: on-arm uses the admission prompt length (v4 §1.3: gate = p.request_tokens)
+        gate_tokens = static_cast<long long>(p.request_tokens);
+        if (gate_tokens > kvmem_score_overpool_tokens()) { p.kept.clear(); p.armed = false; return; }
+        // 5) narrow history to this request's own written blocks (never widen)
+        history_blocks = history_blocks < p.req_blocks ? history_blocks : p.req_blocks;
+        // 6) tail rule (v3 §4.5 combination rule)
+        std::int32_t tail_src = 1;
+        if (p.own_last_w > 0) {
+            const std::int32_t rem = p.own_last_w % 64;
+            tail_fill = rem > 0 ? rem : 64;
+            tail_src = 0;
+        } else if (history_blocks == blocks_written_arg) {
+            tail_fill = orig_tail_fill_arg;
+            tail_src = 1;
+        } else {
+            tail_fill = 64;
+            tail_src = 2;
+        }
+        // 7) diagnostics snapshot (N4: saved now, printed at round_end)
+        p.diag_bw_pre = blocks_written_arg;
+        p.diag_history_used = history_blocks;
+        p.diag_tail_used = tail_fill > 0 ? tail_fill : block_tokens;
+        p.diag_tail_src = tail_src;
+        p.diag_origin = p.abs_chunk_begin;
+    }
 
     // LOCAL (D-12, 2026-10-02): a round that ends up NOT scoring -- because its chunk does not contain
     // the query span (see kvmem_score_accumulate) -- must not leave the PREVIOUS round's selection

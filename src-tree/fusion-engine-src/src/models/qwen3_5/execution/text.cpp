@@ -1877,12 +1877,20 @@ void TextContext::kvmem_round_end() {
         const std::int32_t round_first_block =
             static_cast<std::int32_t>(text_kv_base_ / static_cast<std::uint32_t>(kPagedKVPageSize));
         index->append_round(*harvest, round_first_block, ctx_.stream);
+        // D scan-scope (v4 §1.4): advance the per-request block watermark only when this chunk
+        // really appended (append_round skipped / index absent -> no advance).
+        if (harvest->layers() == layers && harvest->layers_harvested() > 0) {
+            ops::detail::kvmem_score_advance(static_cast<std::int32_t>(text_kv_base_),
+                                             kvmem_round_width_);
+        }
         // B08: hand this round's per-layer coverage to the scorer, so "layer 0 is in the index" shows
         // up as a reading on the SELECT line instead of being something to assume.
         ops::detail::kvmem_score_set_harvest_layers(harvest->layers_harvested(), harvest->layers());
     }
     // D2H + sync + selection, at the chunk tail and outside any capture (the glue's own contract).
     ops::detail::kvmem_score_issue("text_prefill_chunk", kvmem_round_width_, ctx_.stream);
+    // D scan-scope diagnostics (v4 §1.5): prints the begin-time snapshot + post-advance req_blocks.
+    ops::detail::kvmem_score_scope_diag_print();
     // Clear the process-wide hook state as well: this card is done with the round, and the static in
     // attention.cpp must not describe a round that no longer exists (a later pass would otherwise see
     // a stale armed width -- the mismatch that crashed the worker on turn 2, 2026-10-02).

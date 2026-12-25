@@ -204,3 +204,10 @@
 - 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
 - 本批新增 1 份：
   - `0001-feat-kvmem-C2-span_unfilled_pages-A5-retire-p50-p95.patch` sha256 `fff1ba74652e081f47739efd78bf132ef4ccdbc5d1ceb7b547b6908b00549c91`
+
+## 追加（publish_engine 20261226_030853）
+
+- 本节起 patches/*.patch 计数 = 68，PATCHSET_FINGERPRINT = `1DEFD76E75436254C79CDD4D9EA33E393D7D9CD35996D25A91F0AAC3792FD742`
+- 上方「补丁数 = 23 / 旧指纹」为 2026-10-30 快照，已过时；以本节为准。
+- 本批新增 1 份：
+  - `0001-fix-kvmem-NINFER_KV_SCORE_REQUEST_SCOPE.patch` sha256 `e28e3ebaf50de1182a4baa82f32730cd6a522c5bc1a65fc4834de7ae14ce29b0`

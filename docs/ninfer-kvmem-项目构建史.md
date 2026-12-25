@@ -9542,3 +9542,4 @@ DSH 实机验证轮（会话「晨雾火车站月台」；产物目录 `J:/ninfe
 **解决结论**：D 修复（扫描范围由进程高水位 `blocks_written()` 改为请求自身已写块 `req_blocks`/`N_self`；`NINFER_KV_SCORE_REQUEST_SCOPE=1` 开启、默认 0；`NINFER_KV_SCORE_SCOPE_DIAG=1` 出 SCOPE 行；尾块 `tail_fill` 组合规则、overpool 门入场 `prompt_tokens`、视觉请求 `disable_scope`）实施并完成编译；段1 等价性 PASS、段2 收益 PASS、段3 needle 两臂 6/6 PASS；A1 DSH 实机验证服务已起并保持运行。
 
 **新发现/挂账**：① A3 转正已完成（现役位替换 906C1419→DDBBB3E8、MANIFEST 登记、治理基线 rehash anchor BB45E28F…、分笔 commit + publish/push）；② off 臂在 prompt>230,400 时按 v4 §1.3 step4 两臂补 `p.armed=false`，属有意的旧 bug 修复（非绝对逐字节等价；C156/156K/72K 均不触发）；③ 段2 492.17s 位于命中带上部（相对点估计 +8.8%，段1 C156 418.13 vs 往轮 410.72 有跨件/时钟差 +1.8%）；④ 启动器/README/INDEX/记忆已按 A2 更新并指向 DDBBB3E8ECA7F128（launcher 加现役位 sha16 校验；转正后现役位=DDBBB3E8，校验通过）；⑤ engine-src D 改动已 commit（line-coder390@3ce2392；publish_engine.ps1 物化至 engine-main）。
+- 引擎树发布机械化 20261226_030853：line-coder390@3ce2392 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。

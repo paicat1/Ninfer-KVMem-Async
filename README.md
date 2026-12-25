@@ -518,6 +518,16 @@ SWIFT 线同理：`swift15_iq3s_mtp+dflash2.ninfer`（13.29 GiB）取代原单 M
 - **谷（慢态）攻关进展（2026-10-19 更新）**：**触发三条件已钉死**（§135 六批矩阵）——**AND**（Gen5 PCIe + 外部显存压力 ≥400 MiB + 自由显存贴边 <400 MB），缺一不触发（零外压 8 例全健康；Gen4 下 68 探针 0 入谷）；**机制仍收敛在 host 侧提交调用**（`submit ≈ wall`、`wait = sync ≈ 0`，驱动内部阻塞），**PDL 以 ON/OFF 回切反例出局**；宿主路径 / 页档位 / 池大小 / 节流逐项实测排除；**WHEA 风暴逐拍对齐确认与谷无因果**（并发现象）；**"卡死"与"谷"二分**——无符号构建在 Gen5+外压下卡死不返回（元凶=符号链接缺失，§136），带符号件同条件"慢但走得完"；约 2 分钟最小复现协议已备（供社区/上游研判）。详见 ★ 2026-10-18/19 记录与[公开说明](docs/00-入口与说明/公开说明-异步页流水原理与改进-CodeBuddy-20261015.md) §5.1。
 - **招牌名 ≠ 真身名**：`--model-id` 按权重件自动切、工具从 `/v1/models` 读；含中文的 `.ps1` 必须存 **UTF-8 with BOM**（PS 5.1 按 GBK 解会解析崩）。
 
+### D 修复：KV 打分范围由进程高水位改为请求自身历史 N_self（2026-12-26）
+
+- **改了什么**：KVMem 内容打分每轮扫描 `[0, n_blocks)`，原 `n_blocks = index->blocks_written()`（**进程内单调高水位**，前序大请求会把后续小请求的扫描范围拉大）；D 修复把扫描范围收窄为**本请求自身已写块** `N_self = min(blocks_written(), req_blocks)`（`req_blocks` 按本请求 chunk 的 `floor(B/64)+ceil(w/64)` 推进；首 chunk 以前缀 `ceil(prefix_tokens/64)` 起算；尾块 `tail_fill` 按本请求上一 chunk 宽度取真实填充；range-only——块内索引内容仍按既有跨请求累计语义，不重建）。
+- **开关**：`NINFER_KV_SCORE_REQUEST_SCOPE=1` 开启（**默认 0 = 旧路径**，逐位等价旧输入；`=0` 可直接作 C156 回归对照臂）。视觉/多模态请求在入场自动走旧路径（`disable_scope`）。
+- **诊断**：`NINFER_KV_SCORE_SCOPE_DIAG=1` 时每 prefill chunk 在 round_end 打印一行
+  `kvmem_score: SCOPE origin=… w=… bw_pre=… history_used=… tail_used=… tail_src=… req_blocks_after=… harvest_layers=… disabled=…`
+  （`history_used` 即本 chunk 传给 `kvmem_score_begin` 的 `n_blocks`，与 `CONSUME n_blocks` 对照）。
+- **实测（新件 `DDBBB3E8ECA7F128`，RTX 5080 16 GB，Pool 86016）**：段1 C156（156,206 prompt，fresh+16,435 前缀）off/on 两臂 366 个 `history_used` **逐值相同**、Σcompute 418.132 vs 416.771 s（**−0.3255%**）；段2 高水位 3276 → target1（491 chunks，156,195）**492.17 s vs 修复前 907.93 s（−45.8%）**，TTFT 8m13.8s；段3 needle（Pool 32768=512 页、SHARE 60 ⇒ evidence min(307,287)=287、free 0）两臂 **6/6**、C 答案逐字符相同、`decoy_echoed=False`。
+- **边界**：收益只在「存在更大前序（进程高水位 > 本请求自身页数）」时出现，fresh 首个大请求收益=0；改变 `n_blocks` 会改变 softmax 归一集合与尾块除数，故按「性能项 + 必须质量回归」验证（不得声称可见集不变；打分决定 ring 的 540 页 preferred 集合）。off 臂在 prompt>230,400 时按 v4 §1.3 step4 补 `p.armed=false`（有意的旧 bug 修复，非绝对逐字节等价；C156/156K/72K 不触发）。
+
 ## 模型支持边界与演进方向
 
 | 状态 | 模型 | 说明 |

@@ -339,3 +339,22 @@
 `HTTP 500`=0、`exceeded the admitted prompt suffix`=0、`consumed source KV is not destructively truncatable`=0。
 
 > 复现记录：`evidence/repro/fix3_baosi_three_layers_20261130.md`（本节判据的运行记录）。
+
+
+## 补录 · 2026-12-26（D 修复 · 请求自身历史打分范围 N_self）
+
+> 只追加；D 修复实现位点、开关、诊断与验证资产（不记过程叙事）。
+
+| 类别 | 位置 | 作用 |
+|---|---|---|
+| 探针状态 | `engine-src/src-tree/fusion-engine-src/src/ops/kvmem/kvmem_score.h` `KvMemScoreProbe`（`req_blocks` / `own_last_w` / `request_tokens` / `disable_scope` / `diag_*`） | 请求级块水位与诊断快照 |
+| 入场复位 | 同文件 `kvmem_score_drop_stale()`（`req_blocks=-1, own_last_w=0, disable_scope=false`，不清 `request_tokens`） | 每请求入场唯一钩子（`prefill.cpp:252`） |
+| 开关/收窄 | 同文件 `kvmem_score_begin()`（enabled/failed → disable_scope 旧路径 → req_blocks 首块初始化 → overpool 门 → history=`min(blocks_written, req_blocks)` → tail 规则 → diag） | on 臂 `N_self`；off 臂原样旧输入 |
+| 推进 | 同文件 `kvmem_score_advance(B,w)`；调用点 `text.cpp:1879` `append_round` 之后（守卫 `harvest->layers()==layers && layers_harvested()>0`） | 本请求已写块尾 `max(req_blocks, B/64+ceil(w/64))` |
+| 入场传参/视觉禁用 | `prefill.cpp:252` 之后：`kvmem_score_set_request_tokens(prompt_tokens)`、`staged.vision_plan`/`token_types` 非零 → `kvmem_score_disable_scope()` | 过池门入场一次判；视觉请求走旧路径 |
+| 诊断行 | `NINFER_KV_SCORE_SCOPE_DIAG=1`（`kvmem_score_scope_diag_print()`，round_end 调用） | `kvmem_score: SCOPE origin= w= bw_pre= history_used= tail_used= tail_src= req_blocks_after= harvest_layers= disabled=` |
+| 开关 | `NINFER_KV_SCORE_REQUEST_SCOPE=0/1`（默认 0 旧路径） | on 臂 D 生效 |
+| 验证脚本 | `work/data/20261225/dv_start.ps1`、`dv_driver.py`；`work/data/20261226/dv_start_d3.ps1`、`probe_needle_d3.py`、`dv_start_dsh.ps1` | 段1/段2/段3、DSH 起服 |
+| 回执 | `work/data/CODE报告/20261225-D修复实施回执_CODE.md`、`20261225-D修复验证回执_CODE.md`、`20261226-段3needle验证回执_CODE.md`、`20261226-段3needle验证回执2_CODE.md` | 实施/验证证据 |
+
+**验证配方**：on 臂对 `kvmem_score: SCOPE` 断言行级 `history_used == min(bw_pre, 本地 pre 水位)`、首 257/末 2441 单调；`CONSUME kept==n_blocks && skip==0 && kept_range==[0,n−1]`；C156 同件 on/off 两臂 366 值逐值相同（Σcompute −0.33%）；收益点估与带见 `20261225-D修复方案审核第3轮回执_CODE.md` §二。

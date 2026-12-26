@@ -9543,3 +9543,19 @@ DSH 实机验证轮（会话「晨雾火车站月台」；产物目录 `J:/ninfe
 
 **新发现/挂账**：① A3 转正已完成（现役位替换 906C1419→DDBBB3E8、MANIFEST 登记、治理基线 rehash anchor BB45E28F…、分笔 commit + publish/push）；② off 臂在 prompt>230,400 时按 v4 §1.3 step4 两臂补 `p.armed=false`，属有意的旧 bug 修复（非绝对逐字节等价；C156/156K/72K 均不触发）；③ 段2 492.17s 位于命中带上部（相对点估计 +8.8%，段1 C156 418.13 vs 往轮 410.72 有跨件/时钟差 +1.8%）；④ 启动器/README/INDEX/记忆已按 A2 更新并指向 DDBBB3E8ECA7F128（launcher 加现役位 sha16 校验；转正后现役位=DDBBB3E8，校验通过）；⑤ engine-src D 改动已 commit（line-coder390@3ce2392；publish_engine.ps1 物化至 engine-main）。
 - 引擎树发布机械化 20261226_030853：line-coder390@3ce2392 已物化至 origin/engine-main，补丁链入库（publish_engine.ps1）。
+
+## §291 2026-12-26 续：启动器补发 D 开关与日志白名单 · 开锚 2×HTTP 500（锚必须关）· 预设 DFlash2 联动回归修复
+
+**数字**：
+- 转正漏项（03:10 → 07:36）：启动器 `KV_ENV` 未含 `NINFER_KV_SCORE_REQUEST_SCOPE=1`（引擎默认 0=旧路径）；补后启动器默认/预设⑤实算 `REQUEST_SCOPE=1`（`launcher_param_audit.py` 15→16 env 全等）；`start_contract.json` env 15→16 键（3,644→3,904 B，治理基线 anchor BB45E28F…→9DC3D08B…）；`serve_tee.py` `_env_keys` 16→17 键（日志头补出 `ENV: NINFER_KV_SCORE_REQUEST_SCOPE=1`）；台账 07:46 条 `vs_last: env NINFER_KV_SCORE_REQUEST_SCOPE: <未设> -> 1`。
+- 开锚试验（08:57 起服 `--auto-long-anchors --long-anchor-spacing 32768 --max-long-anchors-per-continuation 4`；`context cache … anchors 4 automatic`）：09:55:03 req#150、09:59:36 req#151 两次 HTTP 500；因 `[diag] reval-reject: S4`（`pressure.cpp:2441-2442` `physical_peak_fits` 不过）。现场：adopt host-backed 三候选 frontier 197675/196685/94897（host_backed 1771）、commit pages 3088/3089、`anchor alias … anchors=2`、`cow-src`×8 → 500。开锚全程 long anchor 命中 0（private endpoint 143 / response replay 2 / turn closure 1 / shared prefix 1）。同机关锚最大 prompt 209,728（3,271 页、host_backed 1,936）0 次 500。
+- 关锚全量（.gz）也有 145 条 `reval-reject: S4`、486 条 `cow-src`、138 条 `[diag] src mode`（anchors=0、0 失败）——slim 明文只把 `[diag]` 留在 ERROR 前 50 行上下文（`serve_tee.py:164/285-291`），明文看上去是「0」。
+- 预设①③⑥ DFlash2 联动回归（11-15 `1b30c96` 引入）：`_base_is_mtp`（`not _model_cur.endswith("_dflash2")`）恒真（model 键从不带 `_dflash2` 后缀）⇒ 任何 `spec=d*` 被打回 k3；修后 7 预设逐个 `_apply_preset()` 与 PRESET_PROFILES 逐键 diff=0；10:28:26 起服 preset①：`CMD equal True`、`--kv-capacity 81920`、`--spec dflash2`、`--draft-tokens 5`、weights 12.3 GiB、capacity 81,920 / 1,280 页、anchors 2（auto off）；台账 diffs 6 项。
+
+**阶段原因**：转正只同步了引擎身份（sha16/registry/ToolTip），未把验收开关写进 `KV_ENV`（验收脚本 `dv_start_dsh.ps1 -Env` 的 `REQUEST_SCOPE=1` 不进台账快照——`engine_ctl.ps1` 的 `$envSnapshot` 固定 16 键）⇒ 启动器直出 D 修复关。补漏后试开长锚救压缩 prefill：开锚在超池 + host_backed 条件下把峰值顶破（S4）→ 两次 500 → 关锚复归。随后发现 11-15 的 DFlash2 防闪退判据把预设①③⑥一并打死 → 修为「仅非显式（模型下拉遗留）的 d* 回 k3；预设/两级下拉显式选择放行」。
+
+**Δ对基线**：现役件不变（`DDBBB3E8ECA7F128`）；`start_contract.json` 增 `NINFER_KV_SCORE_REQUEST_SCOPE=1`（治理基线重锚 9DC3D08B…）；`ninfer_launcher.py` KV_ENV +1 键 + 预设联动 3 处 + 注释；`serve_tee.py` `_env_keys` +1；`launcher_param_baseline.json` env +1；`engine_registry.json` 现役条 note 补句；`start_ledger.jsonl` +9 条（03:47 dsh_d3 → 10:28 launcher）。
+
+**解决结论**：D 修复开关已贯穿启动器/基线/契约/日志白名单（启动器直出 = 验收配置，功能项 0 差异）；长锚保持关（`DEFAULTS anchor=off`）；「锚必须关」由 §78/§217 + 本次开锚实测再确认（2×500、0 命中；S4 机制：anchors optional state 计入 `active_optional_resources`（`request_plan.cpp:656-698`）+ 非对齐 frontier 的 partial-tail COW/fork（`context.cpp:813-840`、`request_plan.cpp:1012-1020`）→ 与 host_backed 抢峰值）；预设①③⑥ DFlash2 联动修复并实测。r5「锚代价小」更正：COW/fork 与 optional-state peak 均非零成本。
+
+**新发现/挂账**：① r5 锚成本判断已更正；② 台账 env 快照（`engine_ctl.ps1` `$envSnapshot` 固定 16 键）不收录 `-Env` 额外键 → 验收开关不可见；③ `serve_tee` 白名单缺键会让日志头看不见已下发 env（显示层盲区）；④ slim 明文不保留 `[diag]` 行（只留 ERROR 前 50 行），对照须用 `.gz` 全量；⑤ 预设联动缺回归测试（7 预设逐键 diff 已作为验收口径）；⑥ 规则新增（本地 `.codebuddy`）：项目硬规则 §15「引擎转正一整套」+ 启动器规则 §七。

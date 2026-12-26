@@ -358,3 +358,14 @@
 | 回执 | `work/data/CODE报告/20261225-D修复实施回执_CODE.md`、`20261225-D修复验证回执_CODE.md`、`20261226-段3needle验证回执_CODE.md`、`20261226-段3needle验证回执2_CODE.md` | 实施/验证证据 |
 
 **验证配方**：on 臂对 `kvmem_score: SCOPE` 断言行级 `history_used == min(bw_pre, 本地 pre 水位)`、首 257/末 2441 单调；`CONSUME kept==n_blocks && skip==0 && kept_range==[0,n−1]`；C156 同件 on/off 两臂 366 值逐值相同（Σcompute −0.33%）；收益点估与带见 `20261225-D修复方案审核第3轮回执_CODE.md` §二。
+
+## 补录 · 2026-12-26 续：启动器 D 开关贯通 / 锚必须关 / 预设 DFlash2 联动修复
+
+| 类别 | 位置 | 作用 |
+|---|---|---|
+| D 开关下发 | `ninfer_launcher.py` `KV_ENV`（`NINFER_KV_SCORE_REQUEST_SCOPE: "1"`） | 启动器默认/预设起服带 D 修复（DDBBB3E8；引擎默认 0=旧路径） |
+| 日志白名单 | `serve_tee.py` `_env_keys`（17 键，含 `NINFER_KV_SCORE_REQUEST_SCOPE`） | 起服日志头 `ENV:` 可见该开关 |
+| 契约/基线 | `evidence/starts/start_contract.json`、`evidence/starts/launcher_param_baseline.json` 的 `env`（同补 `NINFER_KV_SCORE_REQUEST_SCOPE=1`；治理基线 anchor 9DC3D08B…） | 起服对照 + `launcher_param_audit.py`（16 env）纳入该键 |
+| 预设联动 | `ninfer_launcher.py` `_apply_model_coupling` / `_on_spec_change` / `_apply_preset_impl`（`_spec_explicit_keep`） | 预设①③⑥（DFlash2 d5）不再被 `_base_is_mtp` 打回 MTP k3；纯模型下拉的残留 d* 仍回 k3 |
+| 长锚（必须关） | `DEFAULTS["anchor"]="off"`；开锚 `--auto-long-anchors` + 超池 ⇒ `reval-reject: S4`（`pressure.cpp:2441` `physical_peak_fits`）⇒ HTTP 500（实测 2 次，long anchor 命中 0） | 默认关锚；开锚仅 opt-in，超池不可用 |
+| 锚的成本更正 | 锚作为 optional StateImage 计入 `active_optional_resources`（`request_plan.cpp:656-698`）+ partial-tail COW/fork（`context.cpp:813-840`、`request_plan.cpp:1012-1020`） | 「锚代价小」不成立：与 host_backed 复用抢峰值 → S4 |

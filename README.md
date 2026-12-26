@@ -73,6 +73,8 @@
 >
 > **两个修法**（`spare_prefix_pages` 修法 A / `NINFER_KV_HOST_ANCHORS` 修法 B）：修法 A 已于 11-05 落地转现役（`F814B07A`），**11-07 实测判定为「防御性修复」——两臂差异 <0.4%，无性能收益可观测窗口**；修法 B 仍未实现。
 >
+> **2026-12-26 复核**：默认关锚（`DEFAULTS anchor=off`）；开锚 + 超池（prompt > 池）连续 2 次 HTTP 500（`reval-reject: S4`，`physical_peak_fits`）、long anchor 命中 0 ⇒ **生产不使用长锚**（§78/§217/§291）。
+>
 > ## ★ 2026-11-05 · 修法 A `spare_prefix_pages`：页漂移的便宜解
 >
 > **问题**：34 轮会话后 ~330 页早期上下文滞留 host ⇒ 每 token 都要 host 往返 ⇒ **decode 掉到 3 tok/s**（命中率 99.9% 也没用，那 0.1% 正好是每步都要 attend 的开头）。
@@ -527,6 +529,7 @@ SWIFT 线同理：`swift15_iq3s_mtp+dflash2.ninfer`（13.29 GiB）取代原单 M
   （`history_used` 即本 chunk 传给 `kvmem_score_begin` 的 `n_blocks`，与 `CONSUME n_blocks` 对照）。
 - **实测（新件 `DDBBB3E8ECA7F128`，RTX 5080 16 GB，Pool 86016）**：段1 C156（156,206 prompt，fresh+16,435 前缀）off/on 两臂 366 个 `history_used` **逐值相同**、Σcompute 418.132 vs 416.771 s（**−0.3255%**）；段2 高水位 3276 → target1（491 chunks，156,195）**492.17 s vs 修复前 907.93 s（−45.8%）**，TTFT 8m13.8s；段3 needle（Pool 32768=512 页、SHARE 60 ⇒ evidence min(307,287)=287、free 0）两臂 **6/6**、C 答案逐字符相同、`decoy_echoed=False`。
 - **边界**：收益只在「存在更大前序（进程高水位 > 本请求自身页数）」时出现，fresh 首个大请求收益=0；改变 `n_blocks` 会改变 softmax 归一集合与尾块除数，故按「性能项 + 必须质量回归」验证（不得声称可见集不变；打分决定 ring 的 540 页 preferred 集合）。off 臂在 prompt>230,400 时按 v4 §1.3 step4 补 `p.armed=false`（有意的旧 bug 修复，非绝对逐字节等价；C156/156K/72K 不触发）。
+- **启动器/日志**：启动器 `KV_ENV` 默认下发 `NINFER_KV_SCORE_REQUEST_SCOPE=1`；`start_contract.json` env 与 `launcher_param_baseline.json` 已补该键；`serve_tee.py` 的 `ENV:` 白名单已收录（起服日志头可见 `ENV: NINFER_KV_SCORE_REQUEST_SCOPE=1`）。
 
 ## 模型支持边界与演进方向
 

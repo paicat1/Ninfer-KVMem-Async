@@ -1,6 +1,7 @@
 {
   "_doc": "启动器参数基线（launcher_param_audit.py / launcher_dim_gate.ps1 的判据）：由最近一次权威实机起服 start_ledger 条目采样；改基线=换口径，须按《启动器规则》第六节同批改本文件并写明",
-  "_updated": "2026-12-19",
+  "_updated": "2026-12-26",
+  "_note_20261226": "D 修复转正（DDBBB3E8）：KV_ENV 补 NINFER_KV_SCORE_REQUEST_SCOPE=1（2026-12-26 用户令）；基线 env 同批补该键，audit 起查键。",
   "source": "fixdsh4",
   "source_ts": "2026-12-18 07:19:54",
   "source_exe_sha16": "9A63141208D3F2E1",
@@ -50,6 +51,7 @@
     "NINFER_KV_RETRIEVE_SHARE": "60",
     "NINFER_ASYNC_DEMOTE_DEPTH": "2",
     "NINFER_C7_LAZY_SCORE": "1",
+    "NINFER_KV_SCORE_REQUEST_SCOPE": "1",
     "NINFER_DEMOTE_PROFILE": ""
   },
   "env_not_compared": [

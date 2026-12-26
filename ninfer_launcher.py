@@ -93,7 +93,7 @@ def _engine_file_sha16(path):
 # 2026-12-18（e1752405 转正）：现役位更新为 ring 恢复顺序 + KV 截断 clamp 版（c57438c）
 # 2026-12-22（5E8D15D1 转正）：现役位更新为 定A 版（verified 判据回归 restore 轴，c57438c + 判定式）
 # 2026-12-23（FACF1D19 转正）：现役位更新为 R2 500 修法版（drain_pending_demotes at finish/abort，build -46-g7d6af46-dirty）
-# 2026-12-26（DDBBB3E8 转正）：现役位更新为 D 修复版（KV 打分扫描范围由进程高水位改为请求自身历史 N_self；开关 NINFER_KV_SCORE_REQUEST_SCOPE=1，默认 0；诊断 NINFER_KV_SCORE_SCOPE_DIAG=1）
+# 2026-12-26（DDBBB3E8 转正）：现役位更新为 D 修复版（KV 打分扫描范围由进程高水位改为请求自身历史 N_self；开关 NINFER_KV_SCORE_REQUEST_SCOPE=1，默认 0，启动器 KV_ENV 已下发 =1；诊断 NINFER_KV_SCORE_SCOPE_DIAG=1）
 # 2026-10-31：16 个 DLL（libcurl/z/cublas/avcodec…）只在 self-built-20261008\；lineage\ 件零 DLL。
 # 启动器直跑 lineage\*.exe 时必须把 DLL 目录放进 PATH，否则加载器报 libcurl.dll / z.dll 缺失。
 DLL_DIR = os.path.join(ROOT, "engine", "self-built-20261008")
@@ -478,6 +478,9 @@ KV_ENV = {
     #   但语义检索能力未验（"query 与目标页无共同词"的形态），切 "0" 前必须真实负载 A/B。
     #   改此值即全量生效，属交付面变更，需审批包。
     "NINFER_TERNARY_KVMEM_SCORE": "1",
+    # 2026-12-26 D 修复转正（DDBBB3E8）：打分扫描范围=请求自身已写块 N_self（验收臂 REQUEST_SCOPE=1：
+    #   段1 C156 等价 / 段2 target1 492.172s vs 907.93s / 段3 needle 两臂 6/6）；引擎默认 0=旧路径。
+    "NINFER_KV_SCORE_REQUEST_SCOPE": "1",
     # 2026-11-25 刀6 退役：压力区恒等必打（引擎侧已写死，env 对压力区失效）。
     #   依据：深超池 45% 时 PERIOD=8 丢中段针（3/3 复现），PERIOD=1 三针全对（3/3）；
     #   代价仅 +6.85s/120K 预填。非压力区仍按 8-chunk 周期跳过（刀5 保留）。
@@ -2342,8 +2345,14 @@ class LauncherApp:
         #     -> swift_dflash2 存在 -> 旧逻辑放行 -> 套 kvcap 80k + --spec dflash2（weights 12.3 GiB）
         #     -> reserve 3.61 GiB > avail 3.29 GiB -> FATAL 闪退（serve_20261115_1325/1327 两连）
         #   判据：用户选的模型 bundle 本身不是 _dflash2 档，就说明意图是 MTP。
+        # 2026-12-26 修（用户报「选预设① SWIFT D5 选项没变/参数错」）：GUI 的 model 档从不带
+        #   "_dflash2" 后缀（swift_dflash2 等不是 MODEL_OPTIONS 的 key，只由 spec=d* 联动），
+        #   旧判据恒真 ⇒ 任何 d* 都被打回 k3，预设①③⑥（DFlash2）全部失效。
+        #   现改为：仅当 spec 不是「本拍显式选中」（预设/两级下拉事件）时才打回 k3；
+        #   显式选 DFlash2 走下面的 elif 分支套 <model>_dflash2 档。
         _base_is_mtp = (_model_cur in MODEL_BUNDLES) and not _model_cur.endswith("_dflash2")
-        if _spec_now.startswith("d") and _base_is_mtp:
+        _spec_explicit = getattr(self, "_spec_explicit_keep", None)
+        if _spec_now.startswith("d") and _base_is_mtp and _spec_now != _spec_explicit:
             self.selection["spec"] = "k3"
             if hasattr(self, "_apply_spec_to_ui"):
                 self._apply_spec_to_ui("k3")     # 同步两级 spec 下拉显示
@@ -2459,7 +2468,12 @@ class LauncherApp:
         # "requested Engine runtime reservation requires 2764170240 bytes, but only
         #  2458910720 bytes available"（logs\serve_20261106_074534/074603.log）。
         # 必须走模型联动，让 swift_dflash2 档（kvcap=16384）生效。
-        self._apply_model_coupling()
+        # 2026-12-26：两级下拉显式选中 DFlash2 时，允许 d* 通过 _base_is_mtp 判据（见该处注释）。
+        self._spec_explicit_keep = self.selection["spec"]
+        try:
+            self._apply_model_coupling()
+        finally:
+            self._spec_explicit_keep = None
         self._refresh()
 
     def _spec_key_from_ui(self):
@@ -2531,7 +2545,16 @@ class LauncherApp:
                 self.var[key].set(opts[val][0])
             self.selection[key] = val          # 内部值同步写，不依赖反查
             applied.append(key)
-        self._on_change()
+        # 2026-12-26 修（用户报预设① SWIFT D5 不生效）：预设是显式选型，spec 不许被
+        #   _base_is_mtp 判据打回 k3；同时清空两段 bundle 缓存，让 <model> / <model>_dflash2
+        #   档按预设重新套一遍（各预设的 kv/kvcap/graph/vision/arith 与对应 bundle 逐项相同）。
+        self._spec_explicit_keep = preset.get("spec")
+        self._bundle_model = None
+        self._spec_bundle_key = None
+        try:
+            self._on_change()
+        finally:
+            self._spec_explicit_keep = None
         _tip = f"已应用场景预设「{name}」（{len(applied)} 项）"
         if skipped:
             _tip += " · 跳过：" + "、".join(skipped[:3])

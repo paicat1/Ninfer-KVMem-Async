@@ -370,12 +370,14 @@ def main(argv):
     #   改为列出全部起服相关键；新增键必须同步加进来，否则"两路一致"无法举证。
     # 2026-12-11：补 NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS——契约 16 键、白名单原 15 键，
     #   唯一缺口；env_for_launch 已注入但日志不打印 ⇒ 头部无法逐项举证。补后 16==16。
+    # 2026-12-26：补 NINFER_KV_SCORE_REQUEST_SCOPE（D 修复转正开关，默认 0=旧路径；启动器 KV_ENV 已下发 =1）。
     _env_keys = ("NINFER_KV_WINDOW", "NINFER_KV_RETRIEVE", "NINFER_KV_RETRIEVE_SHARE",
                  "NINFER_TERNARY_KVMEM_SCORE_BUDGET", "NINFER_TERNARY_KVMEM_SCORE",
                  "NINFER_TERNARY_KVMEM_OVERPOOL_TOKENS",
                  "NINFER_KV_SINK", "NINFER_KV_RING", "NINFER_HOST_PAGEABLE",
                  "NINFER_KV_REUSE_HOSTBACKED", "NINFER_C7_LAZY_SCORE",
                  "NINFER_C7_LAZY_POOL_BLOCKS",
+                 "NINFER_KV_SCORE_REQUEST_SCOPE",
                  "NINFER_ASYNC_DEMOTE", "NINFER_ASYNC_DEMOTE_DEPTH", "NINFER_DEMOTE_PROFILE",
                  "SERVE_TEE_LOG_MODE")
     _env_txt = "\n".join("ENV: {}={}".format(_k, os.environ.get(_k, "(unset)")) for _k in _env_keys)

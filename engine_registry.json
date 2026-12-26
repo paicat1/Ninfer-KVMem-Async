@@ -8,7 +8,7 @@
       "D-scope",
       "N_self"
     ],
-    "note": "2026-12-26 转正。sha16 DDBBB3E8ECA7F128，size=691,300,352 B；source=engine-src D 修复（kvmem_score.h +116/−3、text.cpp +8、prefill.cpp +13；NINFER_KV_SCORE_REQUEST_SCOPE=1 开、默认 0；NINFER_KV_SCORE_SCOPE_DIAG=1 诊断）；replaced=FACF1D19。验证：段1 C156 等价（366 值逐值相同、Σcompute −0.3255%）；段2 target1 492.172s vs 907.93s（−45.8%）；段3 needle 两臂 6/6（Pool 32768，SHARE60→evidence 287/free0）。",
+    "note": "2026-12-26 转正。sha16 DDBBB3E8ECA7F128，size=691,300,352 B；source=engine-src D 修复（kvmem_score.h +116/−3、text.cpp +8、prefill.cpp +13；NINFER_KV_SCORE_REQUEST_SCOPE=1 开、默认 0；NINFER_KV_SCORE_SCOPE_DIAG=1 诊断）；replaced=FACF1D19。验证：段1 C156 等价（366 值逐值相同、Σcompute −0.3255%）；段2 target1 492.172s vs 907.93s（−45.8%）；段3 needle 两臂 6/6（Pool 32768，SHARE60→evidence 287/free0）。2026-12-26 启动器 KV_ENV 已下发 NINFER_KV_SCORE_REQUEST_SCOPE=1（用户令补）。",
     "status": "生产",
     "added": "2026-12-26",
     "replaced_by": "",

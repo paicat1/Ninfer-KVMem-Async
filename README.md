@@ -1,6 +1,7 @@
 # Ninfer-KVMem-Async
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/paicat1/Ninfer-KVMem-Async/actions/workflows/ci.yml/badge.svg)](https://github.com/paicat1/Ninfer-KVMem-Async/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6)](#快速开始)
 [![GPU](https://img.shields.io/badge/GPU-RTX_5080_16GB-76B900)](#项目定位)
 [![CUDA](https://img.shields.io/badge/CUDA-13.3-76B900)](#从源码构建)
@@ -23,7 +24,7 @@
 | 项目 | 当前值 |
 |---|---|
 | 现役引擎 | `DDBBB3E8`（`engine/self-built-20261008/ninfer-serve.exe`，691,300,352 B） |
-| 引擎基线 | `line-coder390 @ 5266006`（发布快照 `engine-main @ 8dbb44c`） |
+| 引擎基线 | `line-coder390 @ 3ce2392`（发布快照 `engine-main @ c5afa64`） |
 | 默认模型档 | SWIFT-1.5 IQ3_S（`--model-id swift-1.5-qwen3.8-27b-gsq-rco-iq3s`） |
 | 投机模式 | MTP（`--spec mtp`，`--draft-tokens 3`）；DFlash2 可切换（`--spec dflash2`） |
 | 上下文 / 池 | 逻辑 262,144；`--kv-capacity 115200`；`NINFER_KV_WINDOW=122880`；`NINFER_KV_RETRIEVE=34560` |
@@ -45,6 +46,19 @@
 | 并发 | 1 | KVMem 环约束 |
 
 以上为项目实测记录，跨平台/跨代际 PCIe 数据不直接对比；完整条件与证据见构建史与 `baselines/`。
+
+## 环境要求
+
+- 系统：Windows 10/11 x64；单卡 NVIDIA 16 GB 起步（标定件 RTX 5080）
+- 构建（仅自编引擎时需要）：Visual Studio 2022（`vcvars64.bat`）、CUDA 13.3、vcpkg（`x64-windows`）、Ninja
+- 运行时：Python 3.10+；`pip install -r requirements.txt`
+- 模型与引擎产物：`models/*.ninfer`、`engine/self-built-20261008/ninfer-serve.exe`（均不入库，需自备或自编）
+
+自检（逐项列出缺什么）：
+
+```bat
+python quickstart_check.py
+```
 
 ## 快速开始
 

@@ -1,6 +1,7 @@
 # Ninfer-KVMem-Async
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/paicat1/Ninfer-KVMem-Async/actions/workflows/ci.yml/badge.svg)](https://github.com/paicat1/Ninfer-KVMem-Async/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6)](#quick-start)
 [![GPU](https://img.shields.io/badge/GPU-RTX_5080_16GB-76B900)](#overview)
 [![CUDA](https://img.shields.io/badge/CUDA-13.3-76B900)](#1-prepare-the-engine)
@@ -23,7 +24,7 @@ Run a 27B model on a 16 GB consumer GPU for long-context agent sessions. The cor
 | Item | Current value |
 |---|---|
 | Active engine | `DDBBB3E8` (`engine/self-built-20261008/ninfer-serve.exe`, 691,300,352 B) |
-| Engine baseline | `line-coder390 @ 5266006` (published snapshot `engine-main @ 8dbb44c`) |
+| Engine baseline | `line-coder390 @ 3ce2392` (published snapshot `engine-main @ c5afa64`) |
 | Default model profile | SWIFT-1.5 IQ3_S (`--model-id swift-1.5-qwen3.8-27b-gsq-rco-iq3s`) |
 | Speculative mode | MTP (`--spec mtp`, `--draft-tokens 3`); DFlash2 switchable (`--spec dflash2`) |
 | Context / pool | Logical 262,144; `--kv-capacity 115200`; `NINFER_KV_WINDOW=122880`; `NINFER_KV_RETRIEVE=34560` |
@@ -45,6 +46,19 @@ Run a 27B model on a 16 GB consumer GPU for long-context agent sessions. The cor
 | Concurrency | 1 | KVMem ring constraint |
 
 These are project measurements. Do not compare numbers across platform/PCIe-generation boundaries; see build history and `baselines/` for conditions and evidence.
+
+## Requirements
+
+- OS: Windows 10/11 x64; one NVIDIA GPU with at least 16 GB (reference build: RTX 5080)
+- Build only (needed just to compile the engine): Visual Studio 2022 (`vcvars64.bat`), CUDA 13.3, vcpkg (`x64-windows`), Ninja
+- Runtime: Python 3.10+; `pip install -r requirements.txt`
+- Local artifacts not tracked in git: `models/*.ninfer` and `engine/self-built-20261008/ninfer-serve.exe` (bring your own, or build from source)
+
+Self-check (lists whatever is missing):
+
+```bat
+python quickstart_check.py
+```
 
 ## Quick Start
 

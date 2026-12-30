@@ -1,0 +1,4 @@
+# Ninfer-KVMem-Async — Python 运行时依赖
+# 仅启动器 / 日志与基准脚本需要；引擎本体是 C++/CUDA，不走 Python。
+numpy>=1.24        # scripts/recode_mtp.py 等基准/解析脚本
+colorama>=0.4.6    # serve_tee.py 终端着色

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main, engine-main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python syntax (utf-8-sig)
+        run: |
+          python - <<'PY'
+          import subprocess
+          files = subprocess.check_output(["git", "ls-files", "*.py"], text=True).splitlines()
+          bad = []
+          for f in files:
+              try:
+                  compile(open(f, encoding="utf-8-sig").read(), f, "exec")
+              except SyntaxError as e:
+                  bad.append(f"{f}: {e}")
+          if bad:
+              print("\n".join(bad))
+              raise SystemExit(1)
+          print(f"Python syntax OK ({len(files)} files)")
+          PY
+
+      - name: PowerShell syntax
+        shell: pwsh
+        run: |
+          $bad = 0
+          git ls-files '*.ps1' | ForEach-Object {
+            $tokens = $null; $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $_), [ref]$tokens, [ref]$errs)
+            if ($errs.Count -gt 0) {
+              Write-Host "::error file=$_::$($errs[0].Message)"
+              $bad++
+            }
+          }
+          if ($bad -gt 0) { exit 1 }
+          Write-Host "PowerShell syntax OK"
